@@ -35,6 +35,9 @@ class MetadataCandidate {
     this.airWeekday,
     this.emblemId = 'star',
     this.externalUrl = '',
+    this.episodeTitles = const <String>[],
+    this.episodeDurationMin,
+    this.totalRuntimeMin,
   });
 
   /// 符合 SPEC 4.1 的规范 ID，例如 `tmdb_tv_1234`、`tmdb_movie_567`、`bgm_400602`
@@ -57,16 +60,28 @@ class MetadataCandidate {
   /// 外部详情页地址（豆瓣条目页 / B 站视频页）
   final String externalUrl;
 
+  /// 每集名称（按第 1..N 集顺序收录）
+  final List<String> episodeTitles;
+
+  /// 单集时长或电影片长（分钟）
+  final int? episodeDurationMin;
+
+  /// 全片总时长（分钟）
+  final int? totalRuntimeMin;
+
   /// 转换为可直接写入 `media_items` 的 Drift Companion
   MediaItemsCompanion toMediaCompanion({
     MediaStatus status = MediaStatus.wishlist,
   }) {
+    final resolvedEpisodes = totalEpisodes > 0
+        ? totalEpisodes
+        : episodeTitles.length;
     final epLabel = category == MediaCategories.movie
         ? '正片'
-        : (totalEpisodes > 0
+        : (resolvedEpisodes > 0
               ? (isReleased
-                    ? '完结 · 全$totalEpisodes集'
-                    : '连载中 · 共$totalEpisodes集')
+                    ? '完结 · 全$resolvedEpisodes集'
+                    : '连载中 · 共$resolvedEpisodes集')
               : '连载中');
     final meta = MediaMeta(
       year: year,
@@ -77,6 +92,9 @@ class MetadataCandidate {
       overview: overview,
       externalUrl: externalUrl,
       rating: rating,
+      episodeTitles: episodeTitles,
+      episodeDurationMin: episodeDurationMin,
+      totalRuntimeMin: totalRuntimeMin,
     );
     return MediaItemsCompanion.insert(
       id: externalId,
@@ -84,9 +102,13 @@ class MetadataCandidate {
       category: category,
       posterUrl: Value(posterUrl),
       status: Value(status.dbValue),
-      totalEpisodes: Value(totalEpisodes),
+      totalEpisodes: Value(resolvedEpisodes),
       currentEpisode: Value(category == MediaCategories.movie ? 1 : 0),
-      currentEpTitle: Value(originalTitle.isNotEmpty ? originalTitle : null),
+      currentEpTitle: Value(
+        episodeTitles.isNotEmpty
+            ? episodeTitles.first
+            : (originalTitle.isNotEmpty ? originalTitle : null),
+      ),
       lastPositionSec: const Value(0),
       airWeekday: Value(airWeekday),
       metaJson: Value(meta.toJsonString()),

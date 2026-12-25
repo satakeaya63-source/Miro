@@ -44,6 +44,31 @@ class LibraryQueryNotifier extends Notifier<String> {
   }
 }
 
+/// 馆藏排序方式
+enum LibrarySortMode {
+  recent('最近更新'),
+  yearDesc('年份最新'),
+  ratingDesc('评分最高'),
+  titleAsc('片名排序');
+
+  const LibrarySortMode(this.label);
+  final String label;
+}
+
+final librarySortProvider =
+    NotifierProvider<LibrarySortNotifier, LibrarySortMode>(
+      LibrarySortNotifier.new,
+    );
+
+class LibrarySortNotifier extends Notifier<LibrarySortMode> {
+  @override
+  LibrarySortMode build() => LibrarySortMode.recent;
+
+  void select(LibrarySortMode mode) {
+    if (state != mode) state = mode;
+  }
+}
+
 /// 影库页签：馆藏剧目 / 内置 B 站
 final libraryModeProvider = NotifierProvider<LibraryModeNotifier, String>(
   LibraryModeNotifier.new,
@@ -93,12 +118,12 @@ final weeklyAiringProvider = Provider<List<MediaItem>>((ref) {
   return airing;
 });
 
-/// 已启用的影视源数量（供影库工具条 `源·N` 状态指示）
+/// 已启用的影视源数量（供设置页源管理使用）
 final videoSourcesStreamProvider = StreamProvider<List<VideoSource>>((ref) {
   return ref.watch(sourceDaoProvider).watchAll();
 });
 
-/// 猜你喜欢推荐（结合本地 SQLite 高时长/高分数据计算，遵循无 watch().first 原则）
+/// 猜你喜欢推荐（结合同类型/同标签本地想看或在线同类型高分作品推荐，杜绝跨类型乱推在看片）
 final libraryRecommendationProvider = FutureProvider<LibraryRecommendation?>((
   ref,
 ) async {
@@ -131,7 +156,7 @@ final libraryRecommendationProvider = FutureProvider<LibraryRecommendation?>((
     library: library,
     durationByMediaId: durationByMedia,
     ratingByMediaId: ratingByMedia,
-    allowRemote: false,
+    allowRemote: true,
   );
 });
 

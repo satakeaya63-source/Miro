@@ -160,9 +160,8 @@ void main() {
 
       expect(find.text('馆藏剧目'), findsOneWidget);
       expect(find.byKey(const Key('library-wire-toolbar')), findsOneWidget);
-      expect(find.text('源·2'), findsOneWidget);
+      expect(find.text('源·2'), findsNothing);
       expect(find.text('WEEKLY AIRING · 本周追更日历'), findsOneWidget);
-      expect(find.byKey(const Key('library-for-you-banner')), findsOneWidget);
       expect(find.byKey(const Key('library-poster-grid')), findsOneWidget);
 
       // Filter by 电影 category via the filter icon sheet
@@ -181,23 +180,6 @@ void main() {
       await tester.tap(find.byKey(const Key('library-cat-全部')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 200));
-
-      // Open Manual Clapperboard Log modal and write a 30m manual session
-      await tester.tap(find.byKey(const Key('library-manual-log-btn')));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 150));
-      expect(find.byKey(const Key('manual-log-dialog')), findsOneWidget);
-
-      await tester.enterText(find.byKey(const Key('manual-log-minutes')), '30');
-      await tester.tap(find.byKey(const Key('manual-log-submit')));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 200));
-
-      final sessionsAfter = await db.sessionDao.getInRange();
-      expect(
-        sessionsAfter.any((s) => s.isManual && s.wallDurationSec == 1800),
-        isTrue,
-      );
 
       // Trigger online Bangumi search & import candidate
       await tester.enterText(
@@ -219,6 +201,26 @@ void main() {
       final imported = await db.mediaDao.getById('bgm_998877');
       expect(imported, isNotNull);
       expect(imported!.title, '星际牛仔');
+
+      // Manual Clapperboard Log now lives in Watched (帷幕之下) tab
+      await tester.tap(find.byKey(const Key('nav-tab-reviews')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.tap(find.byKey(const Key('watched-manual-log-btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.byKey(const Key('manual-log-dialog')), findsOneWidget);
+
+      await tester.enterText(find.byKey(const Key('manual-log-minutes')), '30');
+      await tester.tap(find.byKey(const Key('manual-log-submit')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      final sessionsAfter = await db.sessionDao.getInRange();
+      expect(
+        sessionsAfter.any((s) => s.isManual && s.wallDurationSec == 1800),
+        isTrue,
+      );
 
       await unmountAndFlushDriftTimers(tester);
     },
@@ -269,6 +271,7 @@ void main() {
       await tester.ensureVisible(
         find.byKey(const Key('settings-cloud-enable-toggle')),
       );
+      await tester.pump();
       await tester.tap(find.byKey(const Key('settings-cloud-enable-toggle')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 200));
@@ -312,29 +315,26 @@ void main() {
       }
       await tester.pump();
 
-      // Scroll back to top header to verify SYNC v.2 badge
+      // Scroll back to top header to verify SYNC v.2 badge & new Settings controls
       await tester.drag(
         find.byKey(const Key('settings-scroll-view')),
-        const Offset(0, 500),
+        const Offset(0, 1200),
       );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 150));
 
       expect(find.text('SYNC v.2'), findsOneWidget);
+      expect(find.byKey(const Key('emblem-preview-title')), findsOneWidget);
+      expect(
+        tester.widget<Text>(find.byKey(const Key('emblem-preview-title'))).data,
+        '放映室',
+      );
 
       // Clear floating SnackBar before tapping export buttons
       ScaffoldMessenger.of(
         tester.element(find.byKey(const Key('settings-scroll-view'))),
       ).clearSnackBars();
       await tester.pump();
-
-      // Export JSON & CSV files
-      await tester.drag(
-        find.byKey(const Key('settings-scroll-view')),
-        const Offset(0, -340),
-      );
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 150));
 
       Future<void> flushIo() async {
         for (var i = 0; i < 4; i++) {
@@ -346,6 +346,10 @@ void main() {
         await tester.pump();
       }
 
+      await tester.ensureVisible(
+        find.byKey(const Key('settings-export-json-btn')),
+      );
+      await tester.pump();
       await tester.tap(find.byKey(const Key('settings-export-json-btn')));
       await flushIo();
       ScaffoldMessenger.of(
@@ -353,6 +357,10 @@ void main() {
       ).clearSnackBars();
       await tester.pump();
 
+      await tester.ensureVisible(
+        find.byKey(const Key('settings-export-csv-btn')),
+      );
+      await tester.pump();
       await tester.tap(find.byKey(const Key('settings-export-csv-btn')));
       await flushIo();
 

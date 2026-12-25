@@ -236,6 +236,176 @@ async function handleGetMedia(bucket, userHash, noteId) {
   });
 }
 
+const DEFAULT_GITHUB_REPO = "satakeaya63-source/Miro";
+const APK_ASSET_RE = /^[A-Za-z0-9._-]+\.apk$/;
+const TAG_RE = /^[A-Za-z0-9._-]{1,64}$/;
+
+function githubHeaders(env) {
+  const headers = {
+    "User-Agent": "ReelLog-Update-Worker/1.0",
+    Accept: "application/vnd.github+json",
+  };
+  if (env?.GITHUB_TOKEN) {
+    headers.Authorization = `Bearer ${env.GITHUB_TOKEN}`;
+  }
+  return headers;
+}
+
+function parseBuildNumberFromText(text) {
+  const str = String(text || "");
+  const m = str.match(/build[^0-9]*([0-9]{1,8})/i) || str.match(/\+([0-9]{1,8})/);
+  if (m) return Number.parseInt(m[1], 10);
+  return 0;
+}
+
+async function handleUpdateLatest(url, env) {
+  const repo = String(env?.GITHUB_REPO || DEFAULT_GITHUB_REPO).trim();
+  const apiUrl = `https://api.github.com/repos/${repo}/releases/latest`;
+  let upstream;
+  try {
+    upstream = await fetch(apiUrl, { headers: githubHeaders(env) });
+  } catch (err) {
+    return jsonResponse(
+      { error: `Failed to reach GitHub Releases: ${String(err)}` },
+      502
+    );
+  }
+  if (!upstream.ok) {
+    return jsonResponse(
+      { error: `GitHub Releases returned HTTP ${upstream.status}` },
+      upstream.status === 404 ? 404 : 502
+    );
+  }
+
+  const release = await upstream.json();
+  const tag = String(release?.tag_name || "latest");
+  const rawAssets = Array.isArray(release?.assets) ? release.assets : [];
+
+  let manifest = null;
+  const manifestAsset = rawAssets.find(
+    (a) => a && a.name === "update-manifest.json" && a.browser_download_url
+  );
+  if (manifestAsset) {
+    try {
+      const mResp = await fetch(manifestAsset.browser_download_url, {
+        headers: { "User-Agent": "ReelLog-Update-Worker/1.0" },
+        redirect: "follow",
+      });
+      if (mResp.ok) {
+        manifest = await mResp.json();
+      }
+    } catch {
+      // Fallback to release metadata when manifest cannot be fetched
+    }
+  }
+
+  const version = String(
+    manifest?.version || tag.replace(/^v/i, "") || "1.0.0"
+  );
+  const buildNumber =
+    Number(manifest?.build_number) ||
+    parseBuildNumberFromText(release?.name) ||
+    parseBuildNumberFromText(release?.body) ||
+    0;
+
+  const assets = {};
+  for (const asset of rawAssets) {
+    const name = String(asset?.name || "");
+    if (!APK_ASSET_RE.test(name)) continue;
+    const proxiedUrl = `${url.origin}/api/update/download/${encodeURIComponent(
+      name
+    )}?tag=${encodeURIComponent(tag)}`;
+    const info = {
+      name,
+      size: Number(asset?.size || 0),
+      url: proxiedUrl,
+    };
+    if (/arm64/i.test(name)) {
+      assets.arm64 = info;
+    } else if (/universal/i.test(name) || !assets.universal) {
+      assets.universal = info;
+    }
+  }
+
+  return new Response(
+    JSON.stringify({
+      repo,
+      tag,
+      version,
+      build_number: buildNumber,
+      signing_mode: String(manifest?.signing_mode || "unknown"),
+      published_at: String(
+        manifest?.published_at || release?.published_at || ""
+      ),
+      notes: String(release?.body || release?.name || ""),
+      assets,
+    }),
+    {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "public, max-age=120",
+        ...CORS_HEADERS,
+      },
+    }
+  );
+}
+
+async function handleUpdateDownload(assetName, url, env) {
+  if (!APK_ASSET_RE.test(assetName)) {
+    return jsonResponse({ error: "Invalid APK asset name" }, 400);
+  }
+  const repo = String(env?.GITHUB_REPO || DEFAULT_GITHUB_REPO).trim();
+  const tagParam = (url.searchParams.get("tag") || "").trim();
+  if (tagParam && !TAG_RE.test(tagParam)) {
+    return jsonResponse({ error: "Invalid release tag" }, 400);
+  }
+
+  const targetUrl = tagParam
+    ? `https://github.com/${repo}/releases/download/${encodeURIComponent(
+        tagParam
+      )}/${encodeURIComponent(assetName)}`
+    : `https://github.com/${repo}/releases/latest/download/${encodeURIComponent(
+        assetName
+      )}`;
+
+  let upstream;
+  try {
+    upstream = await fetch(targetUrl, {
+      headers: { "User-Agent": "ReelLog-Update-Worker/1.0" },
+      redirect: "follow",
+    });
+  } catch (err) {
+    return jsonResponse(
+      { error: `Failed to proxy APK download: ${String(err)}` },
+      502
+    );
+  }
+
+  if (!upstream.ok) {
+    return jsonResponse(
+      { error: `Upstream APK returned HTTP ${upstream.status}` },
+      upstream.status === 404 ? 404 : 502
+    );
+  }
+
+  const headers = {
+    "Content-Type": "application/vnd.android.package-archive",
+    "Content-Disposition": `attachment; filename="${assetName}"`,
+    "Cache-Control": "public, max-age=600",
+    ...CORS_HEADERS,
+  };
+  const contentLength = upstream.headers.get("content-length");
+  if (contentLength) {
+    headers["Content-Length"] = contentLength;
+  }
+
+  return new Response(upstream.body, {
+    status: 200,
+    headers,
+  });
+}
+
 export default {
   async fetch(request, env) {
     if (request.method === "OPTIONS") {
@@ -247,6 +417,19 @@ export default {
 
     if (request.method === "GET" && path === "/health") {
       return jsonResponse({ status: "ok", service: "reellog-cf-worker" }, 200);
+    }
+
+    // VPN-free App Update Channel (works even without R2 sync bucket configured)
+    if (request.method === "GET" && path === "/api/update/latest") {
+      return handleUpdateLatest(url, env);
+    }
+    const downloadMatch = path.match(/^\/api\/update\/download\/([^/]+)$/);
+    if (downloadMatch) {
+      if (request.method !== "GET") {
+        return jsonResponse({ error: "Method not allowed" }, 405);
+      }
+      const assetName = decodeURIComponent(downloadMatch[1]);
+      return handleUpdateDownload(assetName, url, env);
     }
 
     const bucket = env?.REEL_BUCKET;

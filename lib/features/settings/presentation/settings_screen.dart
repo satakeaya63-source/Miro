@@ -22,16 +22,16 @@ import '../../home/providers/home_providers.dart';
 import '../../sources/services/source_aggregator_service.dart';
 import '../../sync/models/cloud_sync_config.dart';
 import '../../sync/providers/sync_providers.dart';
+import '../../update/app_update_dialog.dart';
+import '../../update/app_update_service.dart';
+import '../models/settings_module_config.dart';
 import 'widgets/cloud_sync_dialog.dart';
+import 'widgets/settings_module_manager_dialog.dart';
 import 'widgets/source_editor_dialog.dart';
 
 /// 暗房设置中控台（严格对齐 docs/prototype.html 5.5 视觉风格，零装饰数字序号）
 ///
-/// 收纳全部 4 大设置板块（iPad 横屏自动双列排布）：
-/// - 外观与日夜双态（三套版画色系、真实封面版画滤镜、手动打板开关）
-/// - 10 枚片名前置徽标图鉴（实时预览条 + 全局统一 / 按作品自动分配）
-/// - 零知识加密云同步（放映密钥 Sync Code + Cloudflare Workers/R2 + 时间戳截图流量控制 + 本地 JSON/CSV 导出）
-/// - 开源影视源管理（规则源 / WebDAV / 嗅探）与一键全源测速自动排序
+/// 支持板块折叠、隐藏与排序管理（仅隐藏不永久删除），涵盖外观、徽标图鉴、云同步、数据源、开源源与免梯自动更新。
 class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({super.key});
 
@@ -44,6 +44,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   bool _revealSyncCode = false;
   bool _pingingSources = false;
   bool _exporting = false;
+  bool _checkingUpdate = false;
 
   void _showToast(String message) {
     final messenger = ScaffoldMessenger.maybeOf(context);
@@ -164,6 +165,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final appearance = ref.watch(appearanceControllerProvider);
     final controller = ref.read(appearanceControllerProvider.notifier);
     final syncState = ref.watch(cloudSyncControllerProvider);
+    final settingsLayout = ref.watch(settingsLayoutControllerProvider);
+    final settingsLayoutCtrl = ref.read(
+      settingsLayoutControllerProvider.notifier,
+    );
     final sources =
         ref.watch(videoSourcesStreamProvider).value ?? const <VideoSource>[];
     final isWide = MediaQuery.sizeOf(context).width >= ReelShell.ipadBreakpoint;
@@ -171,21 +176,54 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final activePreviewId = appearance.globalEmblemId ?? _previewEmblemId;
     final previewEmblem = ReelEmblems.byId(activePreviewId);
 
-    final appearanceCard = _buildAppearanceCard(
-      context,
-      palette,
-      appearance,
-      controller,
-    );
-    final emblemsCard = _buildEmblemsCard(
-      palette,
-      appearance,
-      controller,
-      previewEmblem,
-    );
-    final cloudSyncCard = _buildCloudSyncAndExportCard(palette, syncState);
-    final metadataCard = _buildMetadataCard(palette);
-    final sourcesCard = _buildSourcesCard(palette, sources);
+    Widget buildModule(SettingsModuleId id) {
+      final collapsed = settingsLayout.isCollapsed(id);
+      void onToggle() => settingsLayoutCtrl.toggleCollapsed(id);
+      return switch (id) {
+        SettingsModuleId.appearance => _buildAppearanceCard(
+          context,
+          palette,
+          appearance,
+          controller,
+          collapsed: collapsed,
+          onToggleCollapse: onToggle,
+        ),
+        SettingsModuleId.emblems => _buildEmblemsCard(
+          palette,
+          appearance,
+          controller,
+          previewEmblem,
+          collapsed: collapsed,
+          onToggleCollapse: onToggle,
+        ),
+        SettingsModuleId.cloudSync => _buildCloudSyncAndExportCard(
+          palette,
+          syncState,
+          collapsed: collapsed,
+          onToggleCollapse: onToggle,
+        ),
+        SettingsModuleId.metadata => _buildMetadataCard(
+          palette,
+          collapsed: collapsed,
+          onToggleCollapse: onToggle,
+        ),
+        SettingsModuleId.sources => _buildSourcesCard(
+          palette,
+          sources,
+          collapsed: collapsed,
+          onToggleCollapse: onToggle,
+        ),
+        SettingsModuleId.appUpdate => _buildAppUpdateCard(
+          palette,
+          syncState,
+          collapsed: collapsed,
+          onToggleCollapse: onToggle,
+        ),
+      };
+    }
+
+    final visibleIds = settingsLayout.visibleOrdered;
+    final allCollapsed = settingsLayout.allVisibleCollapsed;
 
     return SafeArea(
       bottom: false,
@@ -233,58 +271,151 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ),
             ],
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 12),
+          // 统一高度工具行：一键全部折叠/展开 + 模块管理（隐藏不需要的设置项）
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: <Widget>[
+              Text(
+                '显示 ${visibleIds.length}/${SettingsModuleId.values.length} 个模块 · 点击标题可折叠',
+                style: TextStyle(
+                  fontFamily: 'monospace',
+                  fontSize: 9.5,
+                  color: palette.textMuted,
+                ),
+              ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  GestureDetector(
+                    key: const Key('settings-collapse-all-btn'),
+                    onTap: () =>
+                        settingsLayoutCtrl.setAllCollapsed(!allCollapsed),
+                    child: Container(
+                      height: 30,
+                      padding: const EdgeInsets.symmetric(horizontal: 9),
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: palette.surface,
+                        border: Border.all(
+                          color: palette.borderStrong,
+                          width: 1.3,
+                        ),
+                      ),
+                      child: Text(
+                        allCollapsed ? '全部展开' : '全部折叠',
+                        style: TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          color: palette.text,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  GestureDetector(
+                    key: const Key('settings-module-manager-btn'),
+                    onTap: () => SettingsModuleManagerDialog.show(context),
+                    child: Container(
+                      height: 30,
+                      padding: const EdgeInsets.symmetric(horizontal: 9),
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: palette.surface,
+                        border: Border.all(
+                          color: palette.borderStrong,
+                          width: 1.3,
+                        ),
+                      ),
+                      child: Text(
+                        '模块管理',
+                        style: TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          color: palette.accent,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
           Container(height: 1, color: palette.line),
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
 
-          if (isWide)
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Expanded(
-                  child: Column(
-                    children: <Widget>[
-                      appearanceCard,
-                      const SizedBox(height: 14),
-                      cloudSyncCard,
-                    ],
+          if (visibleIds.isEmpty)
+            Container(
+              padding: const EdgeInsets.all(24),
+              decoration: BoxDecoration(
+                color: palette.surface,
+                border: Border.all(color: palette.borderStrong, width: 1.5),
+              ),
+              child: Column(
+                children: <Widget>[
+                  ReelStar(size: 14, color: palette.accent),
+                  const SizedBox(height: 8),
+                  Text(
+                    '所有设置模块均已隐藏，点击右上角「模块管理」随时恢复显示。',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 12, color: palette.textMuted),
                   ),
-                ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    children: <Widget>[
-                      emblemsCard,
-                      const SizedBox(height: 14),
-                      metadataCard,
-                      const SizedBox(height: 14),
-                      sourcesCard,
-                    ],
-                  ),
-                ),
-              ],
+                ],
+              ),
             )
-          else ...<Widget>[
-            appearanceCard,
-            const SizedBox(height: 14),
-            emblemsCard,
-            const SizedBox(height: 14),
-            cloudSyncCard,
-            const SizedBox(height: 14),
-            metadataCard,
-            const SizedBox(height: 14),
-            sourcesCard,
-          ],
+          else if (isWide)
+            Builder(
+              builder: (context) {
+                final left = <Widget>[];
+                final right = <Widget>[];
+                for (var i = 0; i < visibleIds.length; i++) {
+                  final card = Padding(
+                    padding: const EdgeInsets.only(bottom: 14),
+                    child: buildModule(visibleIds[i]),
+                  );
+                  if (i.isEven) {
+                    left.add(card);
+                  } else {
+                    right.add(card);
+                  }
+                }
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Expanded(child: Column(children: left)),
+                    const SizedBox(width: 14),
+                    Expanded(child: Column(children: right)),
+                  ],
+                );
+              },
+            )
+          else
+            ...visibleIds.map(
+              (id) => Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: buildModule(id),
+              ),
+            ),
         ],
       ),
     );
   }
 
-  Widget _buildMetadataCard(ReelPalette palette) {
+  Widget _buildMetadataCard(
+    ReelPalette palette, {
+    required bool collapsed,
+    required VoidCallback onToggleCollapse,
+  }) {
     final order = ref.watch(metadataSourceOrderProvider);
     final controller = ref.read(metadataSourceOrderProvider.notifier);
     return _SettingsBlock(
+      key: const Key('settings-metadata-card'),
       title: 'METADATA · 影视资料识别优先级',
+      collapsed: collapsed,
+      onToggleCollapse: onToggleCollapse,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
@@ -404,10 +535,15 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     BuildContext context,
     ReelPalette palette,
     ReelAppearanceState appearance,
-    AppearanceController controller,
-  ) {
+    AppearanceController controller, {
+    required bool collapsed,
+    required VoidCallback onToggleCollapse,
+  }) {
     return _SettingsBlock(
+      key: const Key('settings-appearance-card'),
       title: 'APPEARANCE · 日夜模式与版画色系',
+      collapsed: collapsed,
+      onToggleCollapse: onToggleCollapse,
       trailing: Text(
         appearance.isDarkMode ? 'NIGHT' : 'DAY',
         style: TextStyle(
@@ -508,7 +644,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             children: <Widget>[
               Text('馆藏排列方式', style: Theme.of(context).textTheme.titleMedium),
               const SizedBox(height: 2),
-              Text('每行放几部作品', style: Theme.of(context).textTheme.bodySmall),
+              Text('馆藏页每行放几部作品', style: Theme.of(context).textTheme.bodySmall),
               const SizedBox(height: 8),
               Row(
                 children: <int>[1, 2, 3]
@@ -553,6 +689,57 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     })
                     .toList(growable: false),
               ),
+              const SizedBox(height: 12),
+              Text('帷幕之下排列方式', style: Theme.of(context).textTheme.titleMedium),
+              const SizedBox(height: 2),
+              Text(
+                '帷幕之下每行显示几部影片',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: <int>[1, 2, 3]
+                    .map((n) {
+                      final active = ref.watch(watchedLayoutProvider) == n;
+                      return Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: GestureDetector(
+                          key: Key('watched-layout-$n'),
+                          onTap: () => ref
+                              .read(watchedLayoutProvider.notifier)
+                              .setColumns(n),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 7,
+                            ),
+                            decoration: BoxDecoration(
+                              color: active
+                                  ? palette.accent
+                                  : Colors.transparent,
+                              border: Border.all(
+                                color: active
+                                    ? palette.accent
+                                    : palette.borderStrong,
+                              ),
+                            ),
+                            child: Text(
+                              '$n 部/行',
+                              style: TextStyle(
+                                fontFamily: 'monospace',
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: active
+                                    ? const Color(0xFFEAE5DA)
+                                    : palette.text,
+                              ),
+                            ),
+                          ),
+                        ),
+                      );
+                    })
+                    .toList(growable: false),
+              ),
             ],
           ),
         ],
@@ -564,10 +751,15 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     ReelPalette palette,
     ReelAppearanceState appearance,
     AppearanceController controller,
-    ReelEmblemSpec previewEmblem,
-  ) {
+    ReelEmblemSpec previewEmblem, {
+    required bool collapsed,
+    required VoidCallback onToggleCollapse,
+  }) {
     return _SettingsBlock(
+      key: const Key('settings-emblems-card'),
       title: 'TITLE EMBLEMS · 10 枚片名徽标图鉴',
+      collapsed: collapsed,
+      onToggleCollapse: onToggleCollapse,
       trailing: Text(
         appearance.globalEmblemId == null ? '按作品分配' : '全局统一',
         style: TextStyle(
@@ -598,7 +790,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     ),
                     const SizedBox(width: 8),
                     Text(
-                      '葬送的芙莉莲',
+                      '放映室',
+                      key: const Key('emblem-preview-title'),
                       style: TextStyle(
                         fontFamily: 'serif',
                         fontSize: 15,
@@ -736,8 +929,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
   Widget _buildCloudSyncAndExportCard(
     ReelPalette palette,
-    CloudSyncState syncState,
-  ) {
+    CloudSyncState syncState, {
+    required bool collapsed,
+    required VoidCallback onToggleCollapse,
+  }) {
     final codeDisplay = syncState.syncCode.trim().isEmpty
         ? '开启后自动生成高强度随机密钥'
         : (_revealSyncCode ? syncState.syncCode : syncState.maskedSyncCode);
@@ -745,6 +940,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     return _SettingsBlock(
       key: const Key('settings-cloud-sync-card'),
       title: 'CLOUD SYNC · 零知识加密云同步 (R2)',
+      collapsed: collapsed,
+      onToggleCollapse: onToggleCollapse,
       trailing: GestureDetector(
         key: const Key('settings-cloud-config-btn'),
         onTap: () async {
@@ -1030,12 +1227,19 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     );
   }
 
-  Widget _buildSourcesCard(ReelPalette palette, List<VideoSource> sources) {
+  Widget _buildSourcesCard(
+    ReelPalette palette,
+    List<VideoSource> sources, {
+    required bool collapsed,
+    required VoidCallback onToggleCollapse,
+  }) {
     final enabledCount = sources.where((s) => s.enabled).length;
 
     return _SettingsBlock(
       key: const Key('settings-sources-card'),
       title: 'OPEN SOURCES · 开源影视源 ($enabledCount/${sources.length} 启用)',
+      collapsed: collapsed,
+      onToggleCollapse: onToggleCollapse,
       trailing: GestureDetector(
         key: const Key('settings-add-source-btn'),
         onTap: () async {
@@ -1063,7 +1267,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               key: const Key('settings-open-bilibili'),
               onTap: () {
                 ref.read(libraryModeProvider.notifier).select('bilibili');
-                ref.read(activeTabProvider.notifier).select(ReelTab.home);
+                ref.read(activeTabProvider.notifier).select(ReelTab.library);
               },
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 9),
@@ -1239,6 +1443,185 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       ),
     );
   }
+
+  Widget _buildAppUpdateCard(
+    ReelPalette palette,
+    CloudSyncState syncState, {
+    required bool collapsed,
+    required VoidCallback onToggleCollapse,
+  }) {
+    final pkgAsync = ref.watch(appPackageInfoProvider);
+    final pkg = pkgAsync.value ?? AppPackageInfo.fallback;
+    final endpoint = syncState.normalizedEndpoint;
+    final isDefaultPlaceholder =
+        endpoint == CloudSyncState.defaultWorkerEndpoint;
+
+    return _SettingsBlock(
+      key: const Key('settings-app-update-card'),
+      title: 'UPDATE · 免梯自动更新渠道 (CF)',
+      collapsed: collapsed,
+      onToggleCollapse: onToggleCollapse,
+      trailing: Text(
+        pkg.displayLabel,
+        style: TextStyle(
+          fontFamily: 'monospace',
+          fontSize: 10,
+          fontWeight: FontWeight.w700,
+          color: palette.accent,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Text(
+            '通过 Cloudflare Workers 转发 GitHub Release 安装包，无需 VPN 即可拉取更新；使用固定发布签名，直接覆盖安装且不丢失任何本地数据。',
+            style: TextStyle(
+              fontSize: 11.5,
+              height: 1.55,
+              color: palette.textMuted,
+            ),
+          ),
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            decoration: BoxDecoration(
+              color: palette.surfaceAlt,
+              border: Border.all(color: palette.line),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  '当前版本：${pkg.displayLabel}',
+                  style: TextStyle(
+                    fontFamily: 'monospace',
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                    color: palette.text,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'CF 通道：$endpoint/api/update/latest',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontFamily: 'monospace',
+                    fontSize: 10,
+                    color: palette.bronze,
+                  ),
+                ),
+                if (isDefaultPlaceholder) ...<Widget>[
+                  const SizedBox(height: 4),
+                  Text(
+                    '提示：当前为默认占位域名，请点击下方「设置通道」填入你部署的 Cloudflare Workers 域名。',
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      color: palette.accent,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: GestureDetector(
+                  key: const Key('settings-edit-update-endpoint-btn'),
+                  onTap: () async {
+                    final saved = await CloudSyncDialog.show(context);
+                    if (saved == true && mounted) {
+                      _showToast('Cloudflare 通道配置已保存');
+                    }
+                  },
+                  child: Container(
+                    height: 36,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      border: Border.all(
+                        color: palette.borderStrong,
+                        width: 1.2,
+                      ),
+                    ),
+                    child: Text(
+                      '设置 CF 通道',
+                      style: TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: palette.text,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: GestureDetector(
+                  key: const Key('settings-check-update-btn'),
+                  onTap: _checkingUpdate
+                      ? null
+                      : () => _checkForAppUpdate(syncState),
+                  child: Container(
+                    height: 36,
+                    color: _checkingUpdate ? palette.surfaceAlt : palette.accent,
+                    alignment: Alignment.center,
+                    child: Text(
+                      _checkingUpdate ? '检测中…' : '立即检查更新',
+                      style: TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: _checkingUpdate
+                            ? palette.textMuted
+                            : const Color(0xFFEAE5DA),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _checkForAppUpdate(CloudSyncState syncState) async {
+    final endpoint = syncState.normalizedEndpoint;
+    if (endpoint.isEmpty) {
+      _showToast('请先配置 Cloudflare Workers 通道地址');
+      return;
+    }
+    setState(() => _checkingUpdate = true);
+    try {
+      final service = ref.read(appUpdateServiceProvider);
+      final current = await service.getCurrentPackageInfo();
+      final latest = await service.fetchLatest(workerEndpoint: endpoint);
+      if (!mounted) return;
+      if (latest.isNewerThan(current)) {
+        await AppUpdateDialog.show(
+          context: context,
+          current: current,
+          update: latest,
+          service: service,
+        );
+      } else {
+        _showToast(
+          '已是最新版本（当前 ${current.displayLabel} / 云端 v${latest.version}）',
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      _showToast('检测更新失败：$e');
+    } finally {
+      if (mounted) {
+        setState(() => _checkingUpdate = false);
+      }
+    }
+  }
 }
 
 class _SettingsBlock extends StatelessWidget {
@@ -1246,11 +1629,15 @@ class _SettingsBlock extends StatelessWidget {
     super.key,
     required this.title,
     required this.child,
+    required this.collapsed,
+    required this.onToggleCollapse,
     this.trailing,
   });
 
   final String title;
   final Widget child;
+  final bool collapsed;
+  final VoidCallback onToggleCollapse;
   final Widget? trailing;
 
   @override
@@ -1265,31 +1652,49 @@ class _SettingsBlock extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: <Widget>[
-              Expanded(
-                child: Text(
-                  title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontFamily: 'monospace',
-                    fontSize: 10,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: 1.1,
-                    color: palette.bronze,
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onToggleCollapse,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: <Widget>[
+                Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: Text(
+                    collapsed ? '▸' : '▾',
+                    style: TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: palette.accent,
+                    ),
                   ),
                 ),
-              ),
-              if (trailing != null) ...<Widget>[
-                const SizedBox(width: 8),
-                trailing!,
+                Expanded(
+                  child: Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 1.1,
+                      color: palette.bronze,
+                    ),
+                  ),
+                ),
+                if (trailing != null) ...<Widget>[
+                  const SizedBox(width: 8),
+                  trailing!,
+                ],
               ],
-            ],
+            ),
           ),
-          const SizedBox(height: 12),
-          child,
+          if (!collapsed) ...<Widget>[
+            const SizedBox(height: 12),
+            child,
+          ],
         ],
       ),
     );

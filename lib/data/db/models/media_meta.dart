@@ -1,6 +1,9 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
+
+import 'db_enums.dart';
 
 /// 对应 media_items.meta_json 的结构化扩展字段
 @immutable
@@ -20,6 +23,9 @@ class MediaMeta {
     this.sourceId,
     this.sourceName,
     this.episodes = const <MediaEpisode>[],
+    this.episodeTitles = const <String>[],
+    this.episodeDurationMin,
+    this.totalRuntimeMin,
   });
 
   final String year;
@@ -41,6 +47,15 @@ class MediaMeta {
   final String? sourceName;
   final List<MediaEpisode> episodes;
 
+  /// 资料库补全获取的分集标题列表（按第 1..N 集顺序）
+  final List<String> episodeTitles;
+
+  /// 单集平均时长或电影真实片长（分钟）
+  final int? episodeDurationMin;
+
+  /// 全片真实总时长（分钟）
+  final int? totalRuntimeMin;
+
   MediaMeta copyWith({
     String? year,
     String? emblemId,
@@ -56,6 +71,9 @@ class MediaMeta {
     String? sourceId,
     String? sourceName,
     List<MediaEpisode>? episodes,
+    List<String>? episodeTitles,
+    int? episodeDurationMin,
+    int? totalRuntimeMin,
   }) {
     return MediaMeta(
       year: year ?? this.year,
@@ -72,6 +90,9 @@ class MediaMeta {
       sourceId: sourceId ?? this.sourceId,
       sourceName: sourceName ?? this.sourceName,
       episodes: episodes ?? this.episodes,
+      episodeTitles: episodeTitles ?? this.episodeTitles,
+      episodeDurationMin: episodeDurationMin ?? this.episodeDurationMin,
+      totalRuntimeMin: totalRuntimeMin ?? this.totalRuntimeMin,
     );
   }
 
@@ -120,6 +141,13 @@ class MediaMeta {
                 .where((e) => e.url.isNotEmpty)
                 .toList(growable: false) ??
             const <MediaEpisode>[],
+        episodeTitles:
+            (decoded['episodeTitles'] as List?)
+                ?.map((e) => e.toString())
+                .toList(growable: false) ??
+            const <String>[],
+        episodeDurationMin: (decoded['episodeDurationMin'] as num?)?.toInt(),
+        totalRuntimeMin: (decoded['totalRuntimeMin'] as num?)?.toInt(),
       );
     } catch (_) {
       return const MediaMeta();
@@ -145,7 +173,47 @@ class MediaMeta {
         'episodes': episodes
             .map((e) => <String, String>{'label': e.label, 'url': e.url})
             .toList(growable: false),
+      if (episodeTitles.isNotEmpty) 'episodeTitles': episodeTitles,
+      if (episodeDurationMin != null) 'episodeDurationMin': episodeDurationMin,
+      if (totalRuntimeMin != null) 'totalRuntimeMin': totalRuntimeMin,
     });
+  }
+
+  /// 计算全片真实总时长（秒），用于直接补录「看完」且时长不足时自动补全
+  int resolveFullRuntimeSec({
+    required String category,
+    required int totalEpisodes,
+  }) {
+    if (totalRuntimeMin != null && totalRuntimeMin! > 0) {
+      return totalRuntimeMin! * 60;
+    }
+    final isMovie = category == MediaCategories.movie;
+    final epCount = math.max(
+      totalEpisodes,
+      math.max(episodeTitles.length, episodes.length),
+    );
+    if (episodeDurationMin != null && episodeDurationMin! > 0) {
+      final count = isMovie ? 1 : math.max(1, epCount);
+      return episodeDurationMin! * count * 60;
+    }
+    if (isMovie) {
+      return 110 * 60;
+    }
+    if (category == MediaCategories.animeJp ||
+        category == MediaCategories.animeUs) {
+      final count = epCount > 0 ? epCount : 12;
+      return count * 24 * 60;
+    }
+    final count = epCount > 0 ? epCount : 24;
+    return count * 45 * 60;
+  }
+
+  /// 获取单集标题（若有资料库收录则返回，否则返回空字符串）
+  String episodeTitleAt(int zeroBasedIndex) {
+    if (zeroBasedIndex >= 0 && zeroBasedIndex < episodeTitles.length) {
+      return episodeTitles[zeroBasedIndex].trim();
+    }
+    return '';
   }
 
   /// 计算用于游标进度条展示的百分比 (0..100)

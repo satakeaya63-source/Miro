@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -92,6 +94,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
         return LayoutBuilder(
           builder: (context, constraints) {
+            final topInset = MediaQuery.paddingOf(context).top;
+            final minStageHeight = math.max(
+              0.0,
+              constraints.maxHeight - topInset,
+            );
+            // 补偿 -14° 胶卷左下角垂落高度，避免在竖屏手机上与下方标尺和待看剧目单粘连
+            final filmClearance = isWide ? 28.0 : 58.0;
+
             return SingleChildScrollView(
               physics: const ClampingScrollPhysics(),
               child: ConstrainedBox(
@@ -131,84 +141,99 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       // 3. 主视觉内容流：右上角标 + -14° 物理胶卷 + 下方剧目单
                       SafeArea(
                         bottom: false,
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: <Widget>[
-                            // 右上角标（无杂乱功能按钮）
-                            SizedBox(
-                              height: isWide ? 94 : 106,
-                              child: Padding(
-                                padding: EdgeInsets.fromLTRB(
-                                  16,
-                                  14,
-                                  isWide ? 26 : 16,
-                                  0,
-                                ),
-                                child: Align(
-                                  alignment: Alignment.topRight,
-                                  child: IgnorePointer(
-                                    child: Column(
-                                      mainAxisSize: MainAxisSize.min,
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.end,
-                                      children: <Widget>[
-                                        const ReelIndexBox(text: 'REEL · 35MM'),
-                                        const SizedBox(height: 4),
-                                        Text(
-                                          palette.isDark
-                                              ? 'NIGHT ROOM'
-                                              : 'DAY PRINT',
-                                          style: TextStyle(
-                                            fontFamily: 'monospace',
-                                            fontSize: 9,
-                                            letterSpacing: 1.4,
-                                            color: palette.bronze,
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            minHeight: minStageHeight,
+                          ),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: <Widget>[
+                              Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: <Widget>[
+                                  // 右上角标（无杂乱功能按钮）
+                                  SizedBox(
+                                    height: isWide ? 94 : 106,
+                                    child: Padding(
+                                      padding: EdgeInsets.fromLTRB(
+                                        16,
+                                        14,
+                                        isWide ? 26 : 16,
+                                        0,
+                                      ),
+                                      child: Align(
+                                        alignment: Alignment.topRight,
+                                        child: IgnorePointer(
+                                          child: Column(
+                                            mainAxisSize: MainAxisSize.min,
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.end,
+                                            children: <Widget>[
+                                              const ReelIndexBox(
+                                                text: 'REEL · 35MM',
+                                              ),
+                                              const SizedBox(height: 4),
+                                              Text(
+                                                palette.isDark
+                                                    ? 'NIGHT ROOM'
+                                                    : 'DAY PRINT',
+                                                style: TextStyle(
+                                                  fontFamily: 'monospace',
+                                                  fontSize: 9,
+                                                  letterSpacing: 1.4,
+                                                  color: palette.bronze,
+                                                ),
+                                              ),
+                                              const SizedBox(height: 4),
+                                              ReelStar(
+                                                size: 11,
+                                                color: palette.accent,
+                                              ),
+                                            ],
                                           ),
                                         ),
-                                        const SizedBox(height: 4),
-                                        ReelStar(
-                                          size: 11,
-                                          color: palette.accent,
-                                        ),
-                                      ],
+                                      ),
                                     ),
                                   ),
-                                ),
+                                  // 斜穿屏幕 -14° 物理 35mm 胶卷
+                                  TiltedFilmstripCarousel(
+                                    items: items,
+                                    activeIndex: safeIndex,
+                                    applyPrintFilter:
+                                        appearance.posterPrintFilter,
+                                    onActiveIndexChanged: (nextIdx) {
+                                      setState(() {
+                                        _activeIndex = nextIdx;
+                                      });
+                                    },
+                                    onLaunchMedia: (media) =>
+                                        _handleLaunchMedia(context, media),
+                                    onParallaxChanged: _handleParallaxChanged,
+                                  ),
+                                  SizedBox(height: filmClearance),
+                                ],
                               ),
-                            ),
-                            // 斜穿屏幕 -14° 物理 35mm 胶卷
-                            TiltedFilmstripCarousel(
-                              items: items,
-                              activeIndex: safeIndex,
-                              applyPrintFilter: appearance.posterPrintFilter,
-                              onActiveIndexChanged: (nextIdx) {
-                                setState(() {
-                                  _activeIndex = nextIdx;
-                                });
-                              },
-                              onLaunchMedia: (media) =>
-                                  _handleLaunchMedia(context, media),
-                              onParallaxChanged: _handleParallaxChanged,
-                            ),
-                            // 胶卷下方区：量角标尺 + 当前剧目 + 游标进度 + ACTION + 待看单
-                            HomeLowerStage(
-                              activeItem: activeItem,
-                              playbillItems: playbillItems,
-                              globalEmblemId: appearance.globalEmblemId,
-                              isWide: isWide,
-                              onLaunchMedia: (media) =>
-                                  _handleLaunchMedia(context, media),
-                              onOpenLibrary: () {
-                                ref
-                                    .read(libraryModeProvider.notifier)
-                                    .select('library');
-                                ref
-                                    .read(activeTabProvider.notifier)
-                                    .select(ReelTab.home);
-                              },
-                            ),
-                          ],
+                              // 胶卷下方区：量角标尺 + 当前剧目 + 游标进度 + ACTION + 待看单
+                              HomeLowerStage(
+                                activeItem: activeItem,
+                                playbillItems: playbillItems,
+                                globalEmblemId: appearance.globalEmblemId,
+                                isWide: isWide,
+                                onLaunchMedia: (media) =>
+                                    _handleLaunchMedia(context, media),
+                                onOpenLibrary: () {
+                                  ref
+                                      .read(libraryModeProvider.notifier)
+                                      .select('library');
+                                  ref
+                                      .read(activeTabProvider.notifier)
+                                      .select(ReelTab.library);
+                                },
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                       // 4. 前景白百合（位于左上角并微调偏上，仅叶尖轻掠胶卷上缘，完全 IgnorePointer）

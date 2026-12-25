@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:drift/drift.dart' show Value;
 import 'package:flutter/services.dart';
@@ -47,13 +48,12 @@ class PlayerArchiveResult {
   final int lastPositionSec;
 }
 
-/// 放映室实时精确计时播放页
+/// 放映室影院沉浸放映页
 ///
-/// 视觉布局严格对齐 `docs/prototype.html` lines 1540–1599：
-/// - 顶栏：呼吸闪烁 REC 红灯 + 剧目/集数 + 结束放映并归档按钮
-/// - 主银幕：16:9 锐利边框（优先渲染 media_kit 视频画面，无直链时呈现剧场版画预览幕与可交互进度条）
-/// - 三栏等宽遥测条：START 开拍时间 / PHYSICAL 物理耗时（含片内推进）/ SPEED 倍速
-/// - 底栏：暂停/继续 + 切换倍速 + 无缝切源 + ✦ 快门笔记
+/// - 16:9 银幕居中悬置，底部复古 35mm 放映机向上投射氛围光束（放映时明亮，暂停时黯淡）
+/// - 点击底部放映机即可暂停/继续放映
+/// - 点击视频画面呼出进度条、倍速切换、选集与全屏控件
+/// - 顶栏轻量展示 REC 呼吸灯与实时统计计时，移除冗余底部三栏遥测表
 class ReelPlayerScreen extends ConsumerStatefulWidget {
   const ReelPlayerScreen({
     super.key,
@@ -81,18 +81,20 @@ class ReelPlayerScreen extends ConsumerStatefulWidget {
 }
 
 class _ReelPlayerScreenState extends ConsumerState<ReelPlayerScreen>
-    with WidgetsBindingObserver {
+    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
   static const List<double> _speedOptions = <double>[1.0, 1.25, 1.5, 2.0];
-  static const Color _screenBg = Color(0xFF0C1012);
+  static const Color _screenBg = Color(0xFF0A0D0F);
   static const Color _paper = Color(0xFFEAE5DA);
 
   late final ReelMediaEngine _engine;
   late final WatchTimerEngine _timerEngine;
   late final MediaMeta _meta;
+  late final AnimationController _reelSpinCtrl;
 
   StreamSubscription<ReelPlaybackSnapshot>? _engineSub;
   Timer? _tickTimer;
   Timer? _shutterFlashTimer;
+  Timer? _viewportHudTimer;
 
   ReelPlaybackSnapshot _snapshot = const ReelPlaybackSnapshot();
   List<VideoSource> _sources = const <VideoSource>[];
@@ -104,10 +106,10 @@ class _ReelPlayerScreenState extends ConsumerState<ReelPlayerScreen>
   bool _recBlinkOn = true;
   bool _shutterFlashVisible = false;
   bool _finishing = false;
-  bool _notesExpanded = false;
   bool _sleepDialogOpen = false;
   bool _fullscreen = false;
   bool _fsControlsVisible = true;
+  bool _viewportControlsVisible = true;
   Timer? _fsHideTimer;
   int _speedIndex = 0;
 
@@ -115,6 +117,11 @@ class _ReelPlayerScreenState extends ConsumerState<ReelPlayerScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+
+    _reelSpinCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 7),
+    )..repeat();
 
     _meta = MediaMeta.parse(widget.mediaItem.metaJson);
     _engine = ref.read(reelMediaEngineFactoryProvider)();
@@ -284,48 +291,93 @@ class _ReelPlayerScreenState extends ConsumerState<ReelPlayerScreen>
 
   Future<void> _openEpisodePicker() async {
     _onUserTouch();
+    if (_episodes.isEmpty) {
+      _showBanner('当前线路暂无多集列表，请先点「切源」选择剧集线路');
+      await _openSourceSwitcher();
+      return;
+    }
     final picked = await showModalBottomSheet<int>(
       context: context,
       backgroundColor: context.reelPalette.surface,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.zero),
-      builder: (ctx) => SafeArea(
-        child: ListView(
-          shrinkWrap: true,
-          children: <Widget>[
-            Padding(
-              padding: const EdgeInsets.all(14),
-              child: Text(
-                '选集 · ${_episodes.length} 集',
-                style: TextStyle(
-                  fontFamily: 'monospace',
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                  color: ctx.reelPalette.bronze,
-                ),
-              ),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.zero,
+        side: BorderSide(color: context.reelPalette.borderStrong, width: 1.5),
+      ),
+      builder: (ctx) {
+        final p = ctx.reelPalette;
+        return SafeArea(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(ctx).height * 0.56,
             ),
-            ...List<Widget>.generate(
-              _episodes.length,
-              (i) => ListTile(
-                dense: true,
-                selected: i == _episodeIndex,
-                title: Text(
-                  _episodes[i].label,
-                  style: TextStyle(
-                    color: i == _episodeIndex
-                        ? ctx.reelPalette.accent
-                        : ctx.reelPalette.text,
-                    fontWeight: i == _episodeIndex
-                        ? FontWeight.w700
-                        : FontWeight.w400,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Container(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
+                  decoration: BoxDecoration(
+                    border: Border(bottom: BorderSide(color: p.line)),
+                  ),
+                  child: Row(
+                    children: <Widget>[
+                      ReelStar(size: 10, color: p.accent),
+                      const SizedBox(width: 8),
+                      Text(
+                        'EPISODES · 切换剧集 (${_episodes.length} 集)',
+                        style: TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 1.1,
+                          color: p.bronze,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-                onTap: () => Navigator.of(ctx).pop(i),
-              ),
+                Flexible(
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: _episodes.length,
+                    itemBuilder: (ctx, i) {
+                      final active = i == _episodeIndex;
+                      final titleHint = _meta.episodeTitleAt(i);
+                      final rawLabel = _episodes[i].label;
+                      final displayLabel =
+                          titleHint.isNotEmpty && !rawLabel.contains(titleHint)
+                          ? '$rawLabel · $titleHint'
+                          : rawLabel;
+                      return ListTile(
+                        key: Key('player-ep-option-$i'),
+                        dense: true,
+                        selected: active,
+                        trailing: active
+                            ? ReelStar(size: 10, color: p.accent)
+                            : null,
+                        title: Text(
+                          displayLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontFamily: 'serif',
+                            fontSize: 13.5,
+                            color: active ? p.accent : p.text,
+                            fontWeight: active
+                                ? FontWeight.w700
+                                : FontWeight.w400,
+                          ),
+                        ),
+                        onTap: () => Navigator.of(ctx).pop(i),
+                      );
+                    },
+                  ),
+                ),
+              ],
             ),
-          ],
-        ),
-      ),
+          ),
+        );
+      },
     );
     if (picked == null || picked == _episodeIndex || !mounted) return;
     final ep = _episodes[picked];
@@ -352,6 +404,91 @@ class _ReelPlayerScreenState extends ConsumerState<ReelPlayerScreen>
     if (mounted) _showBanner('已切到 ${ep.label}');
   }
 
+  Future<void> _openNotesSheet(List<TimestampNote> notes) async {
+    _onUserTouch();
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: context.reelPalette.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.zero,
+        side: BorderSide(color: context.reelPalette.borderStrong, width: 1.5),
+      ),
+      builder: (ctx) {
+        final p = ctx.reelPalette;
+        return SafeArea(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(ctx).height * 0.5,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Container(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
+                  decoration: BoxDecoration(
+                    border: Border(bottom: BorderSide(color: p.line)),
+                  ),
+                  child: Row(
+                    children: <Widget>[
+                      ReelStar(size: 10, color: p.accent),
+                      const SizedBox(width: 8),
+                      Text(
+                        'SHUTTER NOTES · 快门笔记 (${notes.length})',
+                        style: TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: p.bronze,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (notes.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.all(20),
+                    child: Text(
+                      '暂无快门笔记，点「✦ 快门」随时记录当前画面时间戳。',
+                      style: TextStyle(fontSize: 12, color: p.textMuted),
+                    ),
+                  )
+                else
+                  Flexible(
+                    child: ListView.builder(
+                      shrinkWrap: true,
+                      itemCount: notes.length,
+                      itemBuilder: (ctx, i) {
+                        final note = notes[i];
+                        final ts = DurationFormatter.formatHms(
+                          note.mediaTimestampSec,
+                        );
+                        return ListTile(
+                          dense: true,
+                          leading: ReelIndexBox(text: ts, accent: true),
+                          title: Text(
+                            note.noteText,
+                            style: TextStyle(fontSize: 12.5, color: p.text),
+                          ),
+                          onTap: () {
+                            Navigator.of(ctx).pop();
+                            _engine.seek(
+                              Duration(seconds: note.mediaTimestampSec),
+                            );
+                            _showBanner('已定位至快门时间戳 $ts');
+                          },
+                        );
+                      },
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   Duration _resolveFallbackDuration() {
     if (widget.mediaItem.category == MediaCategories.movie) {
       return const Duration(minutes: 90);
@@ -368,6 +505,11 @@ class _ReelPlayerScreenState extends ConsumerState<ReelPlayerScreen>
       playing: snap.isPlaying,
       buffering: snap.isBuffering,
     );
+    if (snap.isPlaying && !snap.isBuffering) {
+      if (!_reelSpinCtrl.isAnimating) _reelSpinCtrl.repeat();
+    } else {
+      if (_reelSpinCtrl.isAnimating) _reelSpinCtrl.stop();
+    }
     if (!mounted) return;
     setState(() {
       _snapshot = snap;
@@ -407,12 +549,27 @@ class _ReelPlayerScreenState extends ConsumerState<ReelPlayerScreen>
     });
   }
 
-  /// 全屏下点一下：控件显示/隐藏切换（像普通播放器）
+  /// 全屏下点一下：控件显示/隐藏切换
   void _onFsTap() {
     _onUserTouch();
     final nextVisible = !_fsControlsVisible;
     setState(() => _fsControlsVisible = nextVisible);
     if (nextVisible) _startFsHideTimer();
+  }
+
+  /// 竖屏点击银幕：呼出 / 隐藏进度条、倍速与选集浮层
+  void _onViewportTap() {
+    _onUserTouch();
+    _viewportHudTimer?.cancel();
+    final nextVisible = !_viewportControlsVisible;
+    setState(() => _viewportControlsVisible = nextVisible);
+    if (nextVisible && _snapshot.isPlaying) {
+      _viewportHudTimer = Timer(const Duration(seconds: 4), () {
+        if (mounted && _snapshot.isPlaying) {
+          setState(() => _viewportControlsVisible = false);
+        }
+      });
+    }
   }
 
   @override
@@ -719,6 +876,8 @@ class _ReelPlayerScreenState extends ConsumerState<ReelPlayerScreen>
   @override
   void dispose() {
     _fsHideTimer?.cancel();
+    _viewportHudTimer?.cancel();
+    _reelSpinCtrl.dispose();
     if (_fullscreen) {
       SystemChrome.setPreferredOrientations(<DeviceOrientation>[
         DeviceOrientation.portraitUp,
@@ -751,14 +910,26 @@ class _ReelPlayerScreenState extends ConsumerState<ReelPlayerScreen>
     final notesAsync = ref.watch(_mediaNotesProvider(widget.mediaItem.id));
     final notes = notesAsync.value ?? const <TimestampNote>[];
     final timerState = _timerEngine.state;
-    final epBadge = _meta.resolveEpisodeBadge(widget.mediaItem.currentEpisode);
-    final epLine =
-        widget.mediaItem.currentEpTitle != null &&
-            widget.mediaItem.currentEpTitle!.trim().isNotEmpty
-        ? '$epBadge · ${widget.mediaItem.currentEpTitle!.trim()}'
-        : epBadge;
+    final epBadge = _episodes.isNotEmpty
+        ? _episodes[_episodeIndex].label
+        : _meta.resolveEpisodeBadge(widget.mediaItem.currentEpisode);
+    final epTitleHint = _meta.episodeTitleAt(
+      _episodes.isNotEmpty
+          ? _episodeIndex
+          : (widget.mediaItem.currentEpisode > 0
+                ? widget.mediaItem.currentEpisode - 1
+                : 0),
+    );
+    final epLine = epTitleHint.isNotEmpty && !epBadge.contains(epTitleHint)
+        ? '$epBadge · $epTitleHint'
+        : (widget.mediaItem.currentEpTitle != null &&
+                  widget.mediaItem.currentEpTitle!.trim().isNotEmpty &&
+                  !epBadge.contains(widget.mediaItem.currentEpTitle!.trim())
+              ? '$epBadge · ${widget.mediaItem.currentEpTitle!.trim()}'
+              : epBadge);
     final videoWidget = _engine.buildVideoWidget();
     final isWide = MediaQuery.sizeOf(context).width >= ReelShell.ipadBreakpoint;
+    final isLit = _snapshot.isPlaying && !_snapshot.isBuffering;
 
     if (_fullscreen) {
       final fullVideo = _engine.buildVideoWidget();
@@ -781,7 +952,7 @@ class _ReelPlayerScreenState extends ConsumerState<ReelPlayerScreen>
                       fullVideo ??
                       Center(
                         child: Text(
-                          '当前为预览幕 · 请从找源选择可播放线路',
+                          '当前为预览幕 · 请从切源选择可播放线路',
                           style: TextStyle(color: palette.bronze, fontSize: 12),
                         ),
                       ),
@@ -821,14 +992,63 @@ class _ReelPlayerScreenState extends ConsumerState<ReelPlayerScreen>
                                   children: <Widget>[
                                     Expanded(
                                       child: Text(
-                                        '${widget.mediaItem.title} · $epBadge',
+                                        '${widget.mediaItem.title} · $epLine',
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
+                                        style: const TextStyle(
                                           fontFamily: 'serif',
                                           fontSize: 13,
                                           fontWeight: FontWeight.w700,
                                           color: _paper,
+                                        ),
+                                      ),
+                                    ),
+                                    GestureDetector(
+                                      onTap: _openEpisodePicker,
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 9,
+                                          vertical: 5,
+                                        ),
+                                        margin: const EdgeInsets.only(right: 8),
+                                        decoration: BoxDecoration(
+                                          color: const Color(0x800C1012),
+                                          border: Border.all(
+                                            color: _paper.withValues(alpha: 0.5),
+                                          ),
+                                        ),
+                                        child: const Text(
+                                          '选集',
+                                          style: TextStyle(
+                                            fontFamily: 'monospace',
+                                            fontSize: 10.5,
+                                            color: _paper,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    GestureDetector(
+                                      onTap: _cycleSpeed,
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 9,
+                                          vertical: 5,
+                                        ),
+                                        margin: const EdgeInsets.only(right: 8),
+                                        decoration: BoxDecoration(
+                                          color: const Color(0x800C1012),
+                                          border: Border.all(
+                                            color: palette.bronze,
+                                          ),
+                                        ),
+                                        child: Text(
+                                          _formatRate(_snapshot.rate),
+                                          style: TextStyle(
+                                            fontFamily: 'monospace',
+                                            fontSize: 10.5,
+                                            fontWeight: FontWeight.w700,
+                                            color: palette.bronze,
+                                          ),
                                         ),
                                       ),
                                     ),
@@ -838,7 +1058,7 @@ class _ReelPlayerScreenState extends ConsumerState<ReelPlayerScreen>
                                       child: Container(
                                         padding: const EdgeInsets.all(6),
                                         color: const Color(0x660C1012),
-                                        child: Icon(
+                                        child: const Icon(
                                           Icons.fullscreen_exit,
                                           size: 22,
                                           color: _paper,
@@ -873,51 +1093,62 @@ class _ReelPlayerScreenState extends ConsumerState<ReelPlayerScreen>
                               ),
                               child: SafeArea(
                                 top: false,
-                                child: Column(
-                                  mainAxisSize: MainAxisSize.min,
+                                child: Row(
                                   children: <Widget>[
-                                    Row(
-                                      children: <Widget>[
-                                        Text(
-                                          DurationFormatter.formatHms(
-                                            _snapshot.position.inSeconds,
-                                          ),
-                                          key: const Key(
-                                            'player-fullscreen-position',
-                                          ),
-                                          style: TextStyle(
-                                            fontFamily: 'monospace',
-                                            fontSize: 11,
-                                            color: _paper,
-                                          ),
+                                    GestureDetector(
+                                      onTap: _togglePlayPause,
+                                      child: Padding(
+                                        padding: const EdgeInsets.only(
+                                          right: 10,
                                         ),
-                                        const SizedBox(width: 8),
-                                        Expanded(
-                                          child: _PlaybackProgressBar(
-                                            position: _snapshot.position,
-                                            duration: _snapshot.duration,
-                                            notes: notes,
-                                            accent: palette.accent,
-                                            bronze: palette.bronze,
-                                            onSeek: (target) {
-                                              _onUserTouch();
-                                              _engine.seek(target);
-                                              _startFsHideTimer();
-                                            },
-                                          ),
+                                        child: Icon(
+                                          _snapshot.isPlaying
+                                              ? Icons.pause
+                                              : Icons.play_arrow,
+                                          color: _paper,
+                                          size: 22,
                                         ),
-                                        const SizedBox(width: 8),
-                                        Text(
-                                          DurationFormatter.formatHms(
-                                            _snapshot.duration.inSeconds,
-                                          ),
-                                          style: TextStyle(
-                                            fontFamily: 'monospace',
-                                            fontSize: 11,
-                                            color: _paper,
-                                          ),
-                                        ),
-                                      ],
+                                      ),
+                                    ),
+                                    Text(
+                                      DurationFormatter.formatHms(
+                                        _snapshot.position.inSeconds,
+                                      ),
+                                      key: const Key(
+                                        'player-fullscreen-position',
+                                      ),
+                                      style: const TextStyle(
+                                        fontFamily: 'monospace',
+                                        fontSize: 11,
+                                        color: _paper,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: _PlaybackProgressBar(
+                                        position: _snapshot.position,
+                                        duration: _snapshot.duration,
+                                        notes: notes,
+                                        accent: palette.accent,
+                                        bronze: palette.bronze,
+                                        compact: true,
+                                        onSeek: (target) {
+                                          _onUserTouch();
+                                          _engine.seek(target);
+                                          _startFsHideTimer();
+                                        },
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Text(
+                                      DurationFormatter.formatHms(
+                                        _snapshot.duration.inSeconds,
+                                      ),
+                                      style: const TextStyle(
+                                        fontFamily: 'monospace',
+                                        fontSize: 11,
+                                        color: _paper,
+                                      ),
                                     ),
                                   ],
                                 ),
@@ -951,23 +1182,23 @@ class _ReelPlayerScreenState extends ConsumerState<ReelPlayerScreen>
           body: SafeArea(
             child: Column(
               children: <Widget>[
-                // 1. 顶栏：REC 呼吸灯 + 片名集数 + 结束放映并归档
+                // 1. 极简顶栏：REC 呼吸灯 + 实时统计时长 + 片名集数 + 结束放映
                 Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 14,
-                    vertical: 12,
+                    vertical: 10,
                   ),
                   decoration: BoxDecoration(
                     border: Border(
                       bottom: BorderSide(
-                        color: _paper.withValues(alpha: 0.22),
+                        color: _paper.withValues(alpha: 0.14),
                         width: 1,
                       ),
                     ),
                   ),
                   child: Row(
                     children: <Widget>[
-                      // REC 状态灯（严格对齐 prototype.html `.rec-lamp`）
+                      // REC + 统计耗时整合小牌（干净不占地）
                       Container(
                         key: const Key('player-rec-badge'),
                         padding: const EdgeInsets.symmetric(
@@ -978,7 +1209,7 @@ class _ReelPlayerScreenState extends ConsumerState<ReelPlayerScreen>
                           border: Border.all(
                             color: timerState.isCounting
                                 ? palette.accent
-                                : palette.bronze,
+                                : palette.bronze.withValues(alpha: 0.6),
                             width: 1,
                           ),
                         ),
@@ -992,21 +1223,27 @@ class _ReelPlayerScreenState extends ConsumerState<ReelPlayerScreen>
                                   : 0.25,
                               child: Container(
                                 key: const Key('player-rec-lamp'),
-                                width: 8,
-                                height: 8,
+                                width: 7,
+                                height: 7,
                                 color: palette.accent,
                               ),
                             ),
                             const SizedBox(width: 5),
                             Text(
-                              timerState.isBuffering ? 'BUF' : 'REC',
+                              DurationFormatter.formatHms(
+                                timerState.totalWallDurationSec,
+                              ),
+                              key: const Key('player-elapsed-val'),
                               style: TextStyle(
                                 fontFamily: 'monospace',
                                 fontSize: 10,
                                 fontWeight: FontWeight.w700,
                                 color: timerState.isCounting
-                                    ? palette.accent
+                                    ? _paper
                                     : palette.bronze,
+                                fontFeatures: const <FontFeature>[
+                                  FontFeature.tabularFigures(),
+                                ],
                               ),
                             ),
                           ],
@@ -1024,7 +1261,7 @@ class _ReelPlayerScreenState extends ConsumerState<ReelPlayerScreen>
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
                                 fontFamily: 'serif',
-                                fontSize: 14.5,
+                                fontSize: 14,
                                 fontWeight: FontWeight.w700,
                                 color: _paper,
                               ),
@@ -1036,7 +1273,7 @@ class _ReelPlayerScreenState extends ConsumerState<ReelPlayerScreen>
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
                                 fontFamily: 'monospace',
-                                fontSize: 10,
+                                fontSize: 9.5,
                                 color: palette.bronze,
                               ),
                             ),
@@ -1048,18 +1285,17 @@ class _ReelPlayerScreenState extends ConsumerState<ReelPlayerScreen>
                         key: const Key('player-finish-button'),
                         onTap: _finishAndArchive,
                         child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 11,
-                            vertical: 8,
-                          ),
+                          height: 30,
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          alignment: Alignment.center,
                           color: palette.accent,
                           child: const Text(
-                            '结束放映并归档',
+                            '结束放映',
                             style: TextStyle(
                               fontFamily: 'monospace',
                               fontSize: 10.5,
                               fontWeight: FontWeight.w700,
-                              letterSpacing: 0.6,
+                              letterSpacing: 0.5,
                               color: _paper,
                             ),
                           ),
@@ -1069,35 +1305,87 @@ class _ReelPlayerScreenState extends ConsumerState<ReelPlayerScreen>
                   ),
                 ),
 
-                // 2. 主放映区 + 三栏精确遥测条 + 可展开笔记条
+                // 2. 影院沉浸主舞台：居中 16:9 银幕 + 底部放映机向上投射体积光束
                 Expanded(
-                  child: SingleChildScrollView(
-                    padding: EdgeInsets.symmetric(
-                      horizontal: isWide ? 32 : 16,
-                      vertical: 16,
-                    ),
-                    child: Center(
-                      child: ConstrainedBox(
-                        constraints: BoxConstraints(
-                          maxWidth: isWide ? 680 : 520,
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: <Widget>[
-                            // 16:9 银幕画框
-                            AspectRatio(
-                              aspectRatio: 16 / 9,
-                              child: Container(
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final stageW = constraints.maxWidth;
+                      final stageH = constraints.maxHeight;
+                      final horizPad = isWide ? 42.0 : 14.0;
+                      final screenW = math.min(
+                        isWide ? 680.0 : 520.0,
+                        stageW - horizPad * 2,
+                      );
+                      final screenH = screenW * 9 / 16;
+                      // 银幕严格居中，偏上微调给底部放映机与光束留出剧场纵深
+                      final screenTop = math.max(
+                        12.0,
+                        (stageH - screenH) * 0.44,
+                      );
+                      final screenBottom = screenTop + screenH;
+
+                      return Stack(
+                        clipBehavior: Clip.none,
+                        children: <Widget>[
+                          // 2A. 向上投射的影院放映光束（放映明亮 / 暂停暗淡）
+                          Positioned.fill(
+                            child: IgnorePointer(
+                              child: TweenAnimationBuilder<double>(
+                                tween: Tween<double>(
+                                  end: isLit ? 1.0 : 0.08,
+                                ),
+                                duration: const Duration(milliseconds: 420),
+                                curve: Curves.easeOutCubic,
+                                builder: (context, lightPower, _) {
+                                  return CustomPaint(
+                                    painter: _ProjectorLightBeamPainter(
+                                      screenWidth: screenW,
+                                      screenBottomY: screenBottom,
+                                      projectorTopY: stageH - 76,
+                                      power: lightPower,
+                                      beamWarmColor: palette.bronze,
+                                      accentColor: palette.accent,
+                                    ),
+                                  );
+                                },
+                              ),
+                            ),
+                          ),
+
+                          // 2B. 画面正中央的 16:9 电影银幕（点击画面切换进度条与倍速/选集浮层）
+                          Positioned(
+                            top: screenTop,
+                            left: (stageW - screenW) / 2,
+                            width: screenW,
+                            height: screenH,
+                            child: GestureDetector(
+                              onTap: _onViewportTap,
+                              child: AnimatedContainer(
                                 key: const Key('player-viewport'),
+                                duration: const Duration(milliseconds: 350),
                                 decoration: BoxDecoration(
-                                  color: const Color(0xFF080A0B),
+                                  color: const Color(0xFF060809),
                                   border: Border.all(
                                     color: _shutterFlashVisible
                                         ? palette.accent
-                                        : _paper,
+                                        : (isLit
+                                              ? _paper.withValues(alpha: 0.85)
+                                              : _paper.withValues(alpha: 0.3)),
                                     width: 1.5,
                                   ),
+                                  boxShadow: isLit
+                                      ? <BoxShadow>[
+                                          BoxShadow(
+                                            color: palette.bronze.withValues(
+                                              alpha: 0.18,
+                                            ),
+                                            blurRadius: 34,
+                                            spreadRadius: 2,
+                                          ),
+                                        ]
+                                      : const <BoxShadow>[],
                                 ),
+                                clipBehavior: Clip.hardEdge,
                                 child: Stack(
                                   fit: StackFit.expand,
                                   children: <Widget>[
@@ -1105,7 +1393,7 @@ class _ReelPlayerScreenState extends ConsumerState<ReelPlayerScreen>
                                       videoWidget
                                     else ...<Widget>[
                                       Opacity(
-                                        opacity: 0.42,
+                                        opacity: isLit ? 0.44 : 0.20,
                                         child: PrintPosterArt(
                                           title: widget.mediaItem.title,
                                           subtitle: epBadge,
@@ -1119,7 +1407,7 @@ class _ReelPlayerScreenState extends ConsumerState<ReelPlayerScreen>
                                         child: Padding(
                                           padding: const EdgeInsets.symmetric(
                                             horizontal: 14,
-                                            vertical: 12,
+                                            vertical: 10,
                                           ),
                                           child: Column(
                                             mainAxisSize: MainAxisSize.min,
@@ -1150,7 +1438,7 @@ class _ReelPlayerScreenState extends ConsumerState<ReelPlayerScreen>
                                                   style: TextStyle(
                                                     fontFamily: 'monospace',
                                                     fontSize: 9,
-                                                    letterSpacing: 1.2,
+                                                    letterSpacing: 1.1,
                                                     color: palette.bronze,
                                                   ),
                                                 ),
@@ -1164,19 +1452,9 @@ class _ReelPlayerScreenState extends ConsumerState<ReelPlayerScreen>
                                                 textAlign: TextAlign.center,
                                                 style: const TextStyle(
                                                   fontFamily: 'serif',
-                                                  fontSize: 18,
+                                                  fontSize: 17,
                                                   fontWeight: FontWeight.w700,
                                                   color: _paper,
-                                                ),
-                                              ),
-                                              const SizedBox(height: 5),
-                                              Text(
-                                                '真实物理耗时与倍速影片进度双轨记录',
-                                                textAlign: TextAlign.center,
-                                                style: TextStyle(
-                                                  fontFamily: 'monospace',
-                                                  fontSize: 10,
-                                                  color: palette.bronze,
                                                 ),
                                               ),
                                             ],
@@ -1185,137 +1463,100 @@ class _ReelPlayerScreenState extends ConsumerState<ReelPlayerScreen>
                                       ),
                                     ],
 
-                                    // 快门按下瞬间白色极简边框闪光
                                     if (_shutterFlashVisible)
                                       IgnorePointer(
                                         child: ColoredBox(
-                                          color: _paper.withValues(alpha: 0.16),
+                                          color: _paper.withValues(alpha: 0.18),
                                         ),
                                       ),
 
-                                    // 底部片内时间进度条 + 快门笔记刻点
-                                    // 全屏键
-                                    Positioned(
-                                      top: 8,
-                                      right: 8,
-                                      child: GestureDetector(
-                                        key: const Key('player-fullscreen-btn'),
-                                        onTap: _toggleFullscreen,
-                                        child: Container(
-                                          padding: const EdgeInsets.all(6),
-                                          color: const Color(0xA60C1012),
-                                          child: Icon(
-                                            Icons.fullscreen,
-                                            size: 20,
-                                            color: _paper,
+                                    // 画面点击呼出的悬浮控制层（进度条 + 倍速 + 选集 + 全屏）
+                                    Positioned.fill(
+                                      child: IgnorePointer(
+                                        ignoring: !_viewportControlsVisible,
+                                        child: AnimatedOpacity(
+                                          opacity: _viewportControlsVisible
+                                              ? 1.0
+                                              : 0.0,
+                                          duration: const Duration(
+                                            milliseconds: 180,
+                                          ),
+                                          child: Stack(
+                                            children: <Widget>[
+                                              // 右上角全屏键
+                                              Positioned(
+                                                top: 8,
+                                                right: 8,
+                                                child: GestureDetector(
+                                                  key: const Key(
+                                                    'player-fullscreen-btn',
+                                                  ),
+                                                  onTap: _toggleFullscreen,
+                                                  child: Container(
+                                                    padding:
+                                                        const EdgeInsets.all(5),
+                                                    color: const Color(
+                                                      0xA60C1012,
+                                                    ),
+                                                    child: const Icon(
+                                                      Icons.fullscreen,
+                                                      size: 19,
+                                                      color: _paper,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                              // 底部进度条 + 倍速 + 选集
+                                              Positioned(
+                                                left: 0,
+                                                right: 0,
+                                                bottom: 0,
+                                                child: _PlaybackProgressBar(
+                                                  position: _snapshot.position,
+                                                  duration: _snapshot.duration,
+                                                  notes: notes,
+                                                  accent: palette.accent,
+                                                  bronze: palette.bronze,
+                                                  rateLabel: _formatRate(
+                                                    _snapshot.rate,
+                                                  ),
+                                                  onCycleSpeed: _cycleSpeed,
+                                                  onOpenEpisodes:
+                                                      _openEpisodePicker,
+                                                  onSeek: (target) {
+                                                    _onUserTouch();
+                                                    _engine.seek(target);
+                                                  },
+                                                ),
+                                              ),
+                                            ],
                                           ),
                                         ),
                                       ),
                                     ),
-
-                                    Positioned(
-                                      left: 0,
-                                      right: 0,
-                                      bottom: 0,
-                                      child: _PlaybackProgressBar(
-                                        position: _snapshot.position,
-                                        duration: _snapshot.duration,
-                                        notes: notes,
-                                        accent: palette.accent,
-                                        bronze: palette.bronze,
-                                        onSeek: (target) {
-                                          _onUserTouch();
-                                          _engine.seek(target);
-                                        },
-                                      ),
-                                    ),
                                   ],
                                 ),
                               ),
                             ),
+                          ),
 
-                            const SizedBox(height: 14),
-
-                            // 三栏等宽遥测条（精确对齐 prototype.html lines 1574–1587）
-                            Container(
-                              decoration: BoxDecoration(
-                                border: Border.all(
-                                  color: _paper.withValues(alpha: 0.28),
-                                  width: 1,
-                                ),
-                              ),
-                              child: IntrinsicHeight(
-                                child: Row(
-                                  crossAxisAlignment:
-                                      CrossAxisAlignment.stretch,
-                                  children: <Widget>[
-                                    Expanded(
-                                      child: _TelemetryCell(
-                                        label: 'START · 开拍',
-                                        value:
-                                            DurationFormatter.formatClockTime(
-                                              widget.launchTime,
-                                            ),
-                                        valueKey: const Key('player-start-val'),
-                                        labelColor: palette.bronze,
-                                        valueColor: _paper,
-                                        rightBorder: true,
-                                      ),
-                                    ),
-                                    Expanded(
-                                      child: _TelemetryCell(
-                                        label: 'PHYSICAL · 物理耗时',
-                                        value: DurationFormatter.formatHms(
-                                          timerState.totalWallDurationSec,
-                                        ),
-                                        subLabel:
-                                            '片内 ${DurationFormatter.formatHms(timerState.totalMediaDurationSec)}',
-                                        valueKey: const Key(
-                                          'player-elapsed-val',
-                                        ),
-                                        labelColor: palette.accent,
-                                        valueColor: _paper,
-                                        background: palette.accent.withValues(
-                                          alpha: 0.14,
-                                        ),
-                                        rightBorder: true,
-                                      ),
-                                    ),
-                                    Expanded(
-                                      child: _TelemetryCell(
-                                        label: 'SPEED · 倍速',
-                                        value: _formatRate(_snapshot.rate),
-                                        subLabel:
-                                            timerState.settledSlicesCount > 0
-                                            ? '已切片 ${timerState.settledSlicesCount}'
-                                            : 'TAKE · ${widget.takeCount}',
-                                        valueKey: const Key('player-speed-val'),
-                                        labelColor: palette.bronze,
-                                        valueColor: palette.bronze,
-                                        rightBorder: false,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-
-                            if (_snapshot.errorMessage != null) ...<Widget>[
-                              const SizedBox(height: 10),
-                              Container(
+                          if (_snapshot.errorMessage != null)
+                            Positioned(
+                              top: screenBottom + 8,
+                              left: 16,
+                              right: 16,
+                              child: Container(
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: 10,
-                                  vertical: 7,
+                                  vertical: 6,
                                 ),
                                 decoration: BoxDecoration(
-                                  color: palette.accent.withValues(alpha: 0.14),
-                                  border: Border.all(
-                                    color: palette.accent,
-                                    width: 1,
-                                  ),
+                                  color: palette.accent.withValues(alpha: 0.16),
+                                  border: Border.all(color: palette.accent),
                                 ),
                                 child: Text(
                                   _snapshot.errorMessage!,
+                                  textAlign: TextAlign.center,
                                   style: const TextStyle(
                                     fontFamily: 'monospace',
                                     fontSize: 10,
@@ -1323,309 +1564,87 @@ class _ReelPlayerScreenState extends ConsumerState<ReelPlayerScreen>
                                   ),
                                 ),
                               ),
-                            ],
+                            ),
 
-                            // 本片快门笔记列表（无任何装饰序号，点击可跳回对应时间戳）
-                            if (notes.isNotEmpty) ...<Widget>[
-                              const SizedBox(height: 14),
-                              Container(
-                                decoration: BoxDecoration(
-                                  border: Border.all(
-                                    color: _paper.withValues(alpha: 0.22),
-                                    width: 1,
-                                  ),
-                                  color: const Color(0xFF101518),
-                                ),
-                                child: Column(
-                                  crossAxisAlignment:
-                                      CrossAxisAlignment.stretch,
-                                  children: <Widget>[
-                                    GestureDetector(
-                                      key: const Key('player-notes-toggle'),
-                                      onTap: () {
-                                        _onUserTouch();
-                                        setState(() {
-                                          _notesExpanded = !_notesExpanded;
-                                        });
-                                      },
-                                      child: Padding(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 10,
-                                          vertical: 8,
-                                        ),
-                                        child: Row(
-                                          mainAxisAlignment:
-                                              MainAxisAlignment.spaceBetween,
-                                          children: <Widget>[
-                                            Row(
-                                              mainAxisSize: MainAxisSize.min,
-                                              children: <Widget>[
-                                                ReelStar(
-                                                  size: 9,
-                                                  color: palette.accent,
-                                                ),
-                                                const SizedBox(width: 6),
-                                                Text(
-                                                  'SHUTTER NOTES · 快门笔记 (${notes.length})',
-                                                  style: TextStyle(
-                                                    fontFamily: 'monospace',
-                                                    fontSize: 10,
-                                                    letterSpacing: 1.1,
-                                                    color: palette.bronze,
-                                                  ),
-                                                ),
-                                              ],
-                                            ),
-                                            Text(
-                                              _notesExpanded ? '收起 ▲' : '展开 ▼',
-                                              style: TextStyle(
-                                                fontFamily: 'monospace',
-                                                fontSize: 9.5,
-                                                color: palette.bronze,
-                                              ),
-                                            ),
-                                          ],
+                          // 2C. 底部放映机控制台：左侧(选集/切源) · 中央(点击放映机暂停/播放) · 右侧(快门/笔记)
+                          Positioned(
+                            left: 12,
+                            right: 12,
+                            bottom: 10,
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: <Widget>[
+                                Expanded(
+                                  child: Row(
+                                    mainAxisAlignment: MainAxisAlignment.start,
+                                    children: <Widget>[
+                                      Flexible(
+                                        child: _CinemaSideBtn(
+                                          key: const Key('player-episode-button'),
+                                          label: '选集',
+                                          onTap: _openEpisodePicker,
                                         ),
                                       ),
-                                    ),
-                                    if (_notesExpanded) ...<Widget>[
-                                      Container(
-                                        height: 1,
-                                        color: _paper.withValues(alpha: 0.16),
+                                      const SizedBox(width: 5),
+                                      Flexible(
+                                        child: _CinemaSideBtn(
+                                          key: const Key('player-source-button'),
+                                          label: '切源',
+                                          accentText: palette.bronze,
+                                          onTap: _openSourceSwitcher,
+                                        ),
                                       ),
-                                      ...notes.map((note) {
-                                        final ts = DurationFormatter.formatHms(
-                                          note.mediaTimestampSec,
-                                        );
-                                        return GestureDetector(
-                                          onTap: () {
-                                            _onUserTouch();
-                                            _engine.seek(
-                                              Duration(
-                                                seconds: note.mediaTimestampSec,
-                                              ),
-                                            );
-                                            _showBanner('已定位至快门时间戳 $ts');
-                                          },
-                                          child: Container(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 10,
-                                              vertical: 8,
-                                            ),
-                                            decoration: BoxDecoration(
-                                              border: Border(
-                                                bottom: BorderSide(
-                                                  color: _paper.withValues(
-                                                    alpha: 0.12,
-                                                  ),
-                                                  width: 1,
-                                                ),
-                                              ),
-                                            ),
-                                            child: Row(
-                                              crossAxisAlignment:
-                                                  CrossAxisAlignment.start,
-                                              children: <Widget>[
-                                                Container(
-                                                  padding:
-                                                      const EdgeInsets.symmetric(
-                                                        horizontal: 5,
-                                                        vertical: 1.5,
-                                                      ),
-                                                  decoration: BoxDecoration(
-                                                    border: Border.all(
-                                                      color: palette.accent,
-                                                      width: 1,
-                                                    ),
-                                                  ),
-                                                  child: Text(
-                                                    ts,
-                                                    style: TextStyle(
-                                                      fontFamily: 'monospace',
-                                                      fontSize: 9.5,
-                                                      fontWeight:
-                                                          FontWeight.w700,
-                                                      color: palette.accent,
-                                                      fontFeatures:
-                                                          const <FontFeature>[
-                                                            FontFeature.tabularFigures(),
-                                                          ],
-                                                    ),
-                                                  ),
-                                                ),
-                                                const SizedBox(width: 8),
-                                                Expanded(
-                                                  child: Text(
-                                                    note.noteText,
-                                                    style: const TextStyle(
-                                                      fontSize: 12,
-                                                      color: _paper,
-                                                      height: 1.35,
-                                                    ),
-                                                  ),
-                                                ),
-                                              ],
-                                            ),
-                                          ),
-                                        );
-                                      }),
                                     ],
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-
-                // 3. 底栏控制条：暂停/继续 + 切换倍速 + 无缝切源 + ✦ 快门笔记
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 12,
-                  ),
-                  decoration: BoxDecoration(
-                    border: Border(
-                      top: BorderSide(
-                        color: _paper.withValues(alpha: 0.22),
-                        width: 1,
-                      ),
-                    ),
-                  ),
-                  child: Wrap(
-                    alignment: WrapAlignment.spaceBetween,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: <Widget>[
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: <Widget>[
-                          GestureDetector(
-                            key: const Key('player-pause-button'),
-                            onTap: _togglePlayPause,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 14,
-                                vertical: 9,
-                              ),
-                              color: _paper,
-                              child: Text(
-                                _snapshot.isPlaying ? '暂停放映' : '继续放映',
-                                style: const TextStyle(
-                                  fontFamily: 'monospace',
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w700,
-                                  color: Color(0xFF111618),
-                                ),
-                              ),
-                            ),
-                          ),
-                          if (_episodes.length > 1)
-                            GestureDetector(
-                              key: const Key('player-episode-button'),
-                              onTap: _openEpisodePicker,
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 11,
-                                  vertical: 8,
-                                ),
-                                decoration: BoxDecoration(
-                                  border: Border.all(
-                                    color: _paper.withValues(alpha: 0.6),
-                                    width: 1,
                                   ),
                                 ),
-                                child: Text(
-                                  '选集 · ${_episodes[_episodeIndex].label}',
-                                  style: const TextStyle(
-                                    fontFamily: 'monospace',
-                                    fontSize: 11,
-                                    color: _paper,
+                                // 中央复古 35mm 电影院放映机（点击暂停/继续放映，光束随之熄灭/亮起）
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                  ),
+                                  child: _CinemaProjectorButton(
+                                    key: const Key('player-pause-button'),
+                                    isPlaying: isLit,
+                                    spinAnimation: _reelSpinCtrl,
+                                    accent: palette.accent,
+                                    bronze: palette.bronze,
+                                    onTap: () {
+                                      HapticFeedback.lightImpact();
+                                      _togglePlayPause();
+                                    },
                                   ),
                                 ),
-                              ),
-                            ),
-                          GestureDetector(
-                            key: const Key('player-speed-button'),
-                            onTap: _cycleSpeed,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 8,
-                              ),
-                              decoration: BoxDecoration(
-                                border: Border.all(color: _paper, width: 1),
-                              ),
-                              child: const Text(
-                                '切换倍速',
-                                style: TextStyle(
-                                  fontFamily: 'monospace',
-                                  fontSize: 11,
-                                  color: _paper,
+                                Expanded(
+                                  child: Row(
+                                    mainAxisAlignment: MainAxisAlignment.end,
+                                    children: <Widget>[
+                                      Flexible(
+                                        child: _CinemaSideBtn(
+                                          key: const Key('player-shutter-button'),
+                                          label: '✦ 快门',
+                                          highlighted: true,
+                                          onTap: _captureShutterNote,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 5),
+                                      Flexible(
+                                        child: _CinemaSideBtn(
+                                          key: const Key('player-notes-toggle'),
+                                          label: notes.isEmpty
+                                              ? '笔记'
+                                              : '笔记(${notes.length})',
+                                          onTap: () => _openNotesSheet(notes),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
-                              ),
-                            ),
-                          ),
-                          GestureDetector(
-                            key: const Key('player-source-button'),
-                            onTap: _openSourceSwitcher,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 11,
-                                vertical: 8,
-                              ),
-                              decoration: BoxDecoration(
-                                border: Border.all(
-                                  color: _paper.withValues(alpha: 0.6),
-                                  width: 1,
-                                ),
-                              ),
-                              child: Text(
-                                '无缝切源',
-                                style: TextStyle(
-                                  fontFamily: 'monospace',
-                                  fontSize: 11,
-                                  color: palette.bronze,
-                                ),
-                              ),
+                              ],
                             ),
                           ),
                         ],
-                      ),
-                      GestureDetector(
-                        key: const Key('player-shutter-button'),
-                        onTap: _captureShutterNote,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 8,
-                          ),
-                          decoration: BoxDecoration(
-                            border: Border.all(
-                              color: palette.accent,
-                              width: 1.2,
-                            ),
-                            color: palette.accent.withValues(alpha: 0.16),
-                          ),
-                          child: Text(
-                            notes.isEmpty
-                                ? '✦ 快门笔记'
-                                : '✦ 快门笔记 (${notes.length})',
-                            style: const TextStyle(
-                              fontFamily: 'monospace',
-                              fontSize: 11,
-                              fontWeight: FontWeight.w700,
-                              color: _paper,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
+                      );
+                    },
                   ),
                 ),
               ],
@@ -1642,89 +1661,332 @@ final _mediaNotesProvider = StreamProvider.autoDispose
       (ref, mediaId) => ref.watch(noteDaoProvider).watchByMediaId(mediaId),
     );
 
-class _TelemetryCell extends StatelessWidget {
-  const _TelemetryCell({
+class _CinemaSideBtn extends StatelessWidget {
+  const _CinemaSideBtn({
+    super.key,
     required this.label,
-    required this.value,
-    this.subLabel,
-    required this.valueKey,
-    required this.labelColor,
-    required this.valueColor,
-    this.background,
-    required this.rightBorder,
+    required this.onTap,
+    this.highlighted = false,
+    this.accentText,
   });
 
   final String label;
-  final String value;
-  final String? subLabel;
-  final Key valueKey;
-  final Color labelColor;
-  final Color valueColor;
-  final Color? background;
-  final bool rightBorder;
+  final VoidCallback onTap;
+  final bool highlighted;
+  final Color? accentText;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
-      decoration: BoxDecoration(
-        color: background,
-        border: rightBorder
-            ? Border(
-                right: BorderSide(
-                  color: const Color(0xFFEAE5DA).withValues(alpha: 0.2),
-                  width: 1,
-                ),
-              )
-            : null,
-      ),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: <Widget>[
-          Text(
+    final palette = context.reelPalette;
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        height: 32,
+        padding: const EdgeInsets.symmetric(horizontal: 7),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: highlighted
+              ? palette.accent.withValues(alpha: 0.2)
+              : const Color(0xB312171B),
+          border: Border.all(
+            color: highlighted
+                ? palette.accent
+                : const Color(0xFFEAE5DA).withValues(alpha: 0.35),
+            width: 1.1,
+          ),
+        ),
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
             label,
             maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            textAlign: TextAlign.center,
             style: TextStyle(
               fontFamily: 'monospace',
-              fontSize: 8.5,
-              color: labelColor,
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            value,
-            key: valueKey,
-            maxLines: 1,
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontFamily: 'monospace',
-              fontSize: 15,
+              fontSize: 10,
               fontWeight: FontWeight.w700,
-              color: valueColor,
-              fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+              color: accentText ?? const Color(0xFFEAE5DA),
             ),
           ),
-          if (subLabel != null) ...<Widget>[
-            const SizedBox(height: 2),
-            Text(
-              subLabel!,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontFamily: 'monospace',
-                fontSize: 8.5,
-                color: const Color(0xFFEAE5DA).withValues(alpha: 0.56),
-                fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
-              ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 底部向上投射至电影银幕的体积光束绘制器
+class _ProjectorLightBeamPainter extends CustomPainter {
+  const _ProjectorLightBeamPainter({
+    required this.screenWidth,
+    required this.screenBottomY,
+    required this.projectorTopY,
+    required this.power,
+    required this.beamWarmColor,
+    required this.accentColor,
+  });
+
+  final double screenWidth;
+  final double screenBottomY;
+  final double projectorTopY;
+  final double power;
+  final Color beamWarmColor;
+  final Color accentColor;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final cx = size.width / 2;
+    final topY = screenBottomY - 4;
+    final bottomY = math.max(topY + 24, projectorTopY);
+    final leftTop = cx - screenWidth / 2;
+    final rightTop = cx + screenWidth / 2;
+    const lensHalfW = 10.0;
+
+    final conePath = Path()
+      ..moveTo(cx - lensHalfW, bottomY)
+      ..lineTo(leftTop, topY)
+      ..lineTo(rightTop, topY)
+      ..lineTo(cx + lensHalfW, bottomY)
+      ..close();
+
+    final rect = Rect.fromLTRB(leftTop, topY, rightTop, bottomY);
+    final beamGradient = LinearGradient(
+      begin: Alignment.bottomCenter,
+      end: Alignment.topCenter,
+      stops: const <double>[0.0, 0.35, 0.78, 1.0],
+      colors: <Color>[
+        const Color(0xFFFFF4D6).withValues(alpha: 0.42 * power),
+        beamWarmColor.withValues(alpha: 0.22 * power),
+        const Color(0xFFEAE5DA).withValues(alpha: 0.10 * power),
+        const Color(0xFFEAE5DA).withValues(alpha: 0.02 * power),
+      ],
+    );
+    canvas.drawPath(conePath, Paint()..shader = beamGradient.createShader(rect));
+
+    // 光束核心细芒
+    final innerPath = Path()
+      ..moveTo(cx - 5, bottomY)
+      ..lineTo(cx - screenWidth * 0.28, topY)
+      ..lineTo(cx + screenWidth * 0.28, topY)
+      ..lineTo(cx + 5, bottomY)
+      ..close();
+    final innerGrad = LinearGradient(
+      begin: Alignment.bottomCenter,
+      end: Alignment.topCenter,
+      colors: <Color>[
+        const Color(0xFFFFFFFF).withValues(alpha: 0.34 * power),
+        Colors.transparent,
+      ],
+    );
+    canvas.drawPath(innerPath, Paint()..shader = innerGrad.createShader(rect));
+
+    // 光束两侧细微边界线，增强版画剧场氛围
+    final edgePaint = Paint()
+      ..color = beamWarmColor.withValues(alpha: 0.28 * power)
+      ..strokeWidth = 0.8;
+    canvas.drawLine(Offset(cx - lensHalfW, bottomY), Offset(leftTop, topY), edgePaint);
+    canvas.drawLine(Offset(cx + lensHalfW, bottomY), Offset(rightTop, topY), edgePaint);
+
+    // 放映时的微光尘埃粒子
+    if (power > 0.2) {
+      final dustPaint = Paint()
+        ..color = const Color(0xFFFFF3D4).withValues(alpha: 0.35 * power);
+      const specks = <(double, double, double)>[
+        (-0.18, 0.28, 1.2),
+        (0.12, 0.38, 1.5),
+        (-0.08, 0.55, 1.0),
+        (0.22, 0.62, 1.1),
+        (-0.24, 0.74, 1.3),
+        (0.05, 0.20, 1.1),
+      ];
+      for (final (xf, yf, r) in specks) {
+        final y = bottomY - (bottomY - topY) * yf;
+        final spread = lensHalfW + (screenWidth / 2 - lensHalfW) * yf;
+        canvas.drawCircle(Offset(cx + spread * xf * 1.4, y), r, dustPaint);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_ProjectorLightBeamPainter oldDelegate) =>
+      oldDelegate.power != power ||
+      oldDelegate.screenWidth != screenWidth ||
+      oldDelegate.screenBottomY != screenBottomY ||
+      oldDelegate.projectorTopY != projectorTopY;
+}
+
+/// 底部交互式 35mm 电影院放映机（点击暂停 / 继续放映）
+class _CinemaProjectorButton extends StatelessWidget {
+  const _CinemaProjectorButton({
+    super.key,
+    required this.isPlaying,
+    required this.spinAnimation,
+    required this.accent,
+    required this.bronze,
+    required this.onTap,
+  });
+
+  final bool isPlaying;
+  final Animation<double> spinAnimation;
+  final Color accent;
+  final Color bronze;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          SizedBox(
+            width: 82,
+            height: 62,
+            child: AnimatedBuilder(
+              animation: spinAnimation,
+              builder: (context, _) {
+                return CustomPaint(
+                  painter: _CinemaProjectorPainter(
+                    angle: spinAnimation.value * 2 * math.pi,
+                    isLit: isPlaying,
+                    accent: accent,
+                    bronze: bronze,
+                  ),
+                );
+              },
             ),
-          ],
+          ),
+          const SizedBox(height: 2),
+          Text(
+            isPlaying ? 'PROJECTING · 点机暂停' : 'PAUSED · 点机续映',
+            style: TextStyle(
+              fontFamily: 'monospace',
+              fontSize: 8,
+              letterSpacing: 0.9,
+              color: isPlaying ? bronze : const Color(0x88EAE5DA),
+            ),
+          ),
         ],
       ),
     );
   }
+}
+
+class _CinemaProjectorPainter extends CustomPainter {
+  const _CinemaProjectorPainter({
+    required this.angle,
+    required this.isLit,
+    required this.accent,
+    required this.bronze,
+  });
+
+  final double angle;
+  final bool isLit;
+  final Color accent;
+  final Color bronze;
+
+  void _drawReel(Canvas canvas, Offset center, double radius) {
+    final rimPaint = Paint()
+      ..color = isLit ? const Color(0xFFEAE5DA) : const Color(0x77EAE5DA)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.6;
+    final fillPaint = Paint()..color = const Color(0xFF151B1F);
+    canvas.drawCircle(center, radius, fillPaint);
+    canvas.drawCircle(center, radius, rimPaint);
+
+    // 胶片卷辐条
+    final spokePaint = Paint()
+      ..color = bronze.withValues(alpha: isLit ? 0.9 : 0.45)
+      ..strokeWidth = 1.2;
+    for (var i = 0; i < 3; i++) {
+      final a = angle + i * (2 * math.pi / 3);
+      canvas.drawLine(
+        center,
+        Offset(
+          center.dx + math.cos(a) * (radius - 2),
+          center.dy + math.sin(a) * (radius - 2),
+        ),
+        spokePaint,
+      );
+    }
+    canvas.drawCircle(center, 2.6, Paint()..color = isLit ? accent : bronze);
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final cx = size.width / 2;
+
+    // 1. 向上投影的镜头筒 + 发光镜片
+    final lensRect = Rect.fromCenter(
+      center: Offset(cx, 12),
+      width: 18,
+      height: 14,
+    );
+    canvas.drawRect(lensRect, Paint()..color = const Color(0xFF1D2429));
+    canvas.drawRect(
+      lensRect,
+      Paint()
+        ..color = isLit ? bronze : const Color(0x66EAE5DA)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.3,
+    );
+
+    // 镜头光晕
+    if (isLit) {
+      canvas.drawCircle(
+        Offset(cx, 6),
+        11,
+        Paint()
+          ..color = const Color(0xFFFFF2CF).withValues(alpha: 0.45)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 7),
+      );
+    }
+    canvas.drawLine(
+      Offset(cx - 7, 5),
+      Offset(cx + 7, 5),
+      Paint()
+        ..color = isLit ? const Color(0xFFFFF6DC) : const Color(0x4450585C)
+        ..strokeWidth = 3.0,
+    );
+
+    // 2. 放映机主机身
+    final bodyRect = RRect.fromRectAndRadius(
+      Rect.fromLTWH(cx - 24, 18, 48, 30),
+      const Radius.circular(2),
+    );
+    canvas.drawRRect(bodyRect, Paint()..color = const Color(0xFF161C20));
+    canvas.drawRRect(
+      bodyRect,
+      Paint()
+        ..color = isLit ? const Color(0xFFEAE5DA) : const Color(0x77EAE5DA)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.4,
+    );
+
+    // 机身状态指示窗（放映亮灯 / 暂停暗灯）
+    canvas.drawRect(
+      Rect.fromCenter(center: Offset(cx, 33), width: 14, height: 8),
+      Paint()
+        ..color = isLit
+            ? accent.withValues(alpha: 0.9)
+            : const Color(0xFF282F33),
+    );
+
+    // 3. 两侧双胶片大轮盘
+    _drawReel(canvas, Offset(cx - 24, 24), 12);
+    _drawReel(canvas, Offset(cx + 24, 24), 12);
+
+    // 4. 机座支架
+    final standPaint = Paint()
+      ..color = bronze.withValues(alpha: isLit ? 0.85 : 0.4)
+      ..strokeWidth = 1.6;
+    canvas.drawLine(Offset(cx - 14, 48), Offset(cx - 22, 58), standPaint);
+    canvas.drawLine(Offset(cx + 14, 48), Offset(cx + 22, 58), standPaint);
+    canvas.drawLine(Offset(cx - 26, 58), Offset(cx + 26, 58), standPaint);
+  }
+
+  @override
+  bool shouldRepaint(_CinemaProjectorPainter oldDelegate) =>
+      oldDelegate.angle != angle || oldDelegate.isLit != isLit;
 }
 
 class _PlaybackProgressBar extends StatelessWidget {
@@ -1735,6 +1997,10 @@ class _PlaybackProgressBar extends StatelessWidget {
     required this.accent,
     required this.bronze,
     required this.onSeek,
+    this.rateLabel,
+    this.onCycleSpeed,
+    this.onOpenEpisodes,
+    this.compact = false,
   });
 
   final Duration position;
@@ -1743,6 +2009,10 @@ class _PlaybackProgressBar extends StatelessWidget {
   final Color accent;
   final Color bronze;
   final ValueChanged<Duration> onSeek;
+  final String? rateLabel;
+  final VoidCallback? onCycleSpeed;
+  final VoidCallback? onOpenEpisodes;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -1752,16 +2022,23 @@ class _PlaybackProgressBar extends StatelessWidget {
         : 0.0;
 
     return Container(
-      padding: const EdgeInsets.fromLTRB(12, 7, 12, 8),
-      decoration: BoxDecoration(
-        color: const Color(0xE60E1315),
-        border: Border(
-          top: BorderSide(
-            color: const Color(0xFFEAE5DA).withValues(alpha: 0.2),
-            width: 1,
-          ),
-        ),
+      padding: EdgeInsets.fromLTRB(
+        compact ? 4 : 10,
+        compact ? 4 : 6,
+        compact ? 4 : 10,
+        compact ? 4 : 7,
       ),
+      decoration: compact
+          ? null
+          : BoxDecoration(
+              color: const Color(0xE00C1012),
+              border: Border(
+                top: BorderSide(
+                  color: const Color(0xFFEAE5DA).withValues(alpha: 0.2),
+                  width: 1,
+                ),
+              ),
+            ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
@@ -1819,34 +2096,73 @@ class _PlaybackProgressBar extends StatelessWidget {
               );
             },
           ),
-          const SizedBox(height: 3),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: <Widget>[
-              Text(
-                DurationFormatter.formatHms(position.inSeconds),
-                style: TextStyle(
-                  fontFamily: 'monospace',
-                  fontSize: 9,
-                  color: bronze,
-                  fontFeatures: const <FontFeature>[
-                    FontFeature.tabularFigures(),
-                  ],
+          if (!compact) ...<Widget>[
+            const SizedBox(height: 3),
+            Row(
+              children: <Widget>[
+                Text(
+                  '${DurationFormatter.formatHms(position.inSeconds)} / ${DurationFormatter.formatHms(totalSec)}',
+                  style: TextStyle(
+                    fontFamily: 'monospace',
+                    fontSize: 9.5,
+                    color: bronze,
+                    fontFeatures: const <FontFeature>[
+                      FontFeature.tabularFigures(),
+                    ],
+                  ),
                 ),
-              ),
-              Text(
-                DurationFormatter.formatHms(totalSec),
-                style: TextStyle(
-                  fontFamily: 'monospace',
-                  fontSize: 9,
-                  color: bronze,
-                  fontFeatures: const <FontFeature>[
-                    FontFeature.tabularFigures(),
-                  ],
-                ),
-              ),
-            ],
-          ),
+                const Spacer(),
+                if (onOpenEpisodes != null)
+                  GestureDetector(
+                    onTap: onOpenEpisodes,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 2,
+                      ),
+                      margin: const EdgeInsets.only(right: 6),
+                      decoration: BoxDecoration(
+                        border: Border.all(
+                          color: const Color(0xFFEAE5DA).withValues(alpha: 0.4),
+                        ),
+                      ),
+                      child: const Text(
+                        '选集',
+                        style: TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 9.5,
+                          color: Color(0xFFEAE5DA),
+                        ),
+                      ),
+                    ),
+                  ),
+                if (rateLabel != null && onCycleSpeed != null)
+                  GestureDetector(
+                    key: const Key('player-speed-button'),
+                    onTap: onCycleSpeed,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        border: Border.all(color: bronze),
+                      ),
+                      child: Text(
+                        rateLabel!,
+                        key: const Key('player-speed-val'),
+                        style: TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w700,
+                          color: bronze,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
         ],
       ),
     );

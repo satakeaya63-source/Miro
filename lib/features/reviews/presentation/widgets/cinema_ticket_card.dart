@@ -164,15 +164,34 @@ class CinemaTicketCard extends StatelessWidget {
                               ),
                               Padding(
                                 padding: const EdgeInsets.symmetric(
-                                  vertical: 10,
+                                  vertical: 8,
                                 ),
-                                child: Text(
-                                  '“${item.review.content}”',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    height: 1.55,
-                                    color: inkColor.withValues(alpha: 0.92),
-                                  ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: <Widget>[
+                                    Text(
+                                      '“${item.review.content}”',
+                                      maxLines: 3,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        height: 1.5,
+                                        color: inkColor.withValues(alpha: 0.92),
+                                      ),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      '✦ 点击拆封镭射票',
+                                      style: TextStyle(
+                                        fontFamily: 'monospace',
+                                        fontSize: 8.5,
+                                        letterSpacing: 0.8,
+                                        color: palette.accent.withValues(
+                                          alpha: 0.9,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
                               Column(

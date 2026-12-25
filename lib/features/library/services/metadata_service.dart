@@ -5,6 +5,7 @@ import 'package:dio/dio.dart';
 import '../../../core/constants/reel_emblems.dart';
 import '../../../data/db/app_database.dart';
 import '../../../data/db/models/db_enums.dart';
+import '../../../data/db/models/media_meta.dart';
 import 'metadata_models.dart';
 import 'metadata_preferences.dart';
 
@@ -352,7 +353,346 @@ class MetadataService {
     return results;
   }
 
-  /// 补全豆瓣条目详情（简介、海报、集数、评分）
+  static int? _parseDurationMinutes(dynamic raw) {
+    if (raw is num && raw > 0) return raw.round();
+    if (raw is List && raw.isNotEmpty) {
+      for (final item in raw) {
+        final parsed = _parseDurationMinutes(item);
+        if (parsed != null && parsed > 0) return parsed;
+      }
+      return null;
+    }
+    if (raw is String) {
+      final s = raw.trim();
+      if (s.isEmpty) return null;
+      // HH:MM:SS or MM:SS
+      final hms = RegExp(r'^(\d+):(\d{2})(?::(\d{2}))?$').firstMatch(s);
+      if (hms != null) {
+        final a = int.parse(hms.group(1)!);
+        final b = int.parse(hms.group(2)!);
+        final c = hms.group(3) != null ? int.parse(hms.group(3)!) : null;
+        if (c != null) return a * 60 + b;
+        return a;
+      }
+      final minMatch = RegExp(r'(\d+)\s*(?:分钟|分|min|m\b)', caseSensitive: false)
+          .firstMatch(s);
+      if (minMatch != null) return int.tryParse(minMatch.group(1)!);
+      final bare = int.tryParse(s);
+      if (bare != null && bare > 0) return bare;
+    }
+    return null;
+  }
+
+  /// 统一详情补全：同时补全简介、海报、真实时长与每集名称
+  Future<MetadataCandidate> fetchDetailWithEpisodes(
+    MetadataCandidate candidate,
+  ) async {
+    return switch (candidate.provider) {
+      MetadataProviderType.douban => await fetchDoubanDetail(candidate),
+      MetadataProviderType.bangumi => await fetchBangumiDetail(candidate),
+      MetadataProviderType.tmdb => await fetchTmdbDetail(candidate),
+      MetadataProviderType.bilibili => await fetchBilibiliDetail(candidate),
+      MetadataProviderType.local => candidate,
+    };
+  }
+
+  /// 补全 Bangumi 条目详情 + 每集名称与真实时长（/v0/episodes）
+  Future<MetadataCandidate> fetchBangumiDetail(
+    MetadataCandidate candidate,
+  ) async {
+    final id = candidate.externalId.replaceFirst('bgm_', '');
+    if (id.isEmpty) return candidate;
+    final headers = <String, Object>{
+      'User-Agent': 'ReelLog/1.0 (https://github.com/satakeaya63-source/Miro)',
+      if (bangumiToken.trim().isNotEmpty)
+        'Authorization': 'Bearer ${bangumiToken.trim()}',
+    };
+
+    var title = candidate.title;
+    var overview = candidate.overview;
+    var totalEps = candidate.totalEpisodes;
+    var poster = candidate.posterUrl;
+    var rating = candidate.rating;
+
+    try {
+      final subRes = await _dio.get<dynamic>(
+        '$bangumiBaseUrl/v0/subjects/$id',
+        options: Options(headers: headers),
+      );
+      final sub = _asMap(subRes.data);
+      if (sub != null) {
+        final cn = (sub['name_cn'] as String?)?.trim() ?? '';
+        final orig = (sub['name'] as String?)?.trim() ?? '';
+        if (cn.isNotEmpty) {
+          title = cn;
+        } else if (orig.isNotEmpty) {
+          title = orig;
+        }
+        final sum = (sub['summary'] as String?)?.trim() ?? '';
+        if (sum.isNotEmpty) overview = sum;
+        final eps =
+            (sub['eps'] as num?)?.toInt() ??
+            (sub['total_episodes'] as num?)?.toInt() ??
+            0;
+        if (eps > 0) totalEps = eps;
+        final imgs = _asMap(sub['images']);
+        poster =
+            (imgs?['large'] as String?) ??
+            (imgs?['common'] as String?) ??
+            poster;
+        final rMap = _asMap(sub['rating']);
+        if (rMap != null) rating = _numToDouble(rMap['score']) ?? rating;
+      }
+    } catch (_) {}
+
+    final epTitles = <String>[];
+    final epDurations = <int>[];
+    try {
+      var offset = 0;
+      const limit = 100;
+      for (var page = 0; page < 5; page++) {
+        final epRes = await _dio.get<dynamic>(
+          '$bangumiBaseUrl/v0/episodes',
+          queryParameters: <String, Object>{
+            'subject_id': id,
+            'type': 0,
+            'limit': limit,
+            'offset': offset,
+          },
+          options: Options(headers: headers),
+        );
+        final payload = _asMap(epRes.data);
+        final list = payload?['data'];
+        if (list is! List || list.isEmpty) break;
+        for (final raw in list) {
+          final m = _asMap(raw);
+          if (m == null) continue;
+          final cn = (m['name_cn'] as String?)?.trim() ?? '';
+          final orig = (m['name'] as String?)?.trim() ?? '';
+          epTitles.add(cn.isNotEmpty ? cn : orig);
+          final durSec = (m['duration_seconds'] as num?)?.toInt();
+          if (durSec != null && durSec > 0) {
+            epDurations.add((durSec / 60).round().clamp(1, 600));
+          } else {
+            final parsedMin = _parseDurationMinutes(m['duration']);
+            if (parsedMin != null && parsedMin > 0) epDurations.add(parsedMin);
+          }
+        }
+        final total = (payload?['total'] as num?)?.toInt() ?? list.length;
+        offset += list.length;
+        if (offset >= total || list.length < limit) break;
+      }
+    } catch (_) {}
+
+    final finalTotalEps = totalEps > 0 ? totalEps : epTitles.length;
+    final avgDur = epDurations.isNotEmpty
+        ? (epDurations.reduce((a, b) => a + b) / epDurations.length).round()
+        : null;
+    final totalMin = epDurations.length >= finalTotalEps && epDurations.isNotEmpty
+        ? epDurations.reduce((a, b) => a + b)
+        : (avgDur != null && finalTotalEps > 0 ? avgDur * finalTotalEps : null);
+
+    return MetadataCandidate(
+      externalId: candidate.externalId,
+      provider: MetadataProviderType.bangumi,
+      title: title,
+      originalTitle: candidate.originalTitle,
+      category: candidate.category,
+      year: candidate.year,
+      posterUrl: poster,
+      totalEpisodes: finalTotalEps,
+      overview: overview,
+      rating: rating,
+      isReleased: candidate.isReleased,
+      airWeekday: candidate.airWeekday,
+      emblemId: ReelEmblems.forSeed(title).id,
+      externalUrl: candidate.externalUrl.isNotEmpty
+          ? candidate.externalUrl
+          : 'https://bgm.tv/subject/$id',
+      episodeTitles: epTitles,
+      episodeDurationMin: avgDur,
+      totalRuntimeMin: totalMin,
+    );
+  }
+
+  /// 补全 TMDB 详情（含电影真实片长 / 剧集各季每集名称与时长）
+  Future<MetadataCandidate> fetchTmdbDetail(
+    MetadataCandidate candidate,
+  ) async {
+    final key = tmdbApiKey.trim();
+    if (key.isEmpty) return candidate;
+    final parts = candidate.externalId.split('_');
+    if (parts.length != 3) return candidate;
+    final mediaType = parts[1];
+    final tmdbId = parts[2];
+    final isBearer = key.length > 40 || key.contains('.');
+    final headers = <String, Object>{
+      if (isBearer) 'Authorization': 'Bearer $key',
+    };
+    final baseQuery = <String, Object>{
+      'language': 'zh-CN',
+      if (!isBearer) 'api_key': key,
+    };
+
+    try {
+      final res = await _dio.get<dynamic>(
+        '$tmdbBaseUrl/$mediaType/$tmdbId',
+        queryParameters: baseQuery,
+        options: Options(headers: headers),
+      );
+      final data = _asMap(res.data);
+      if (data == null) return candidate;
+
+      if (mediaType == 'movie') {
+        final runtime = (data['runtime'] as num?)?.toInt();
+        return MetadataCandidate(
+          externalId: candidate.externalId,
+          provider: MetadataProviderType.tmdb,
+          title: ((data['title'] as String?)?.trim().isNotEmpty == true)
+              ? (data['title'] as String).trim()
+              : candidate.title,
+          originalTitle: candidate.originalTitle,
+          category: candidate.category,
+          year: candidate.year,
+          posterUrl: candidate.posterUrl,
+          totalEpisodes: 1,
+          overview: ((data['overview'] as String?)?.trim().isNotEmpty == true)
+              ? (data['overview'] as String).trim()
+              : candidate.overview,
+          rating: _numToDouble(data['vote_average']) ?? candidate.rating,
+          isReleased: true,
+          emblemId: candidate.emblemId,
+          externalUrl: 'https://www.themoviedb.org/movie/$tmdbId',
+          episodeDurationMin: runtime,
+          totalRuntimeMin: runtime,
+        );
+      }
+
+      // TV: 拉取各季每集名称与单集时长
+      final totalEps =
+          (data['number_of_episodes'] as num?)?.toInt() ??
+          candidate.totalEpisodes;
+      final epRunTimes = (data['episode_run_time'] as List?)
+          ?.whereType<num>()
+          .map((e) => e.toInt())
+          .where((e) => e > 0)
+          .toList();
+      final fallbackEpMin = epRunTimes != null && epRunTimes.isNotEmpty
+          ? epRunTimes.first
+          : null;
+
+      final seasons = (data['seasons'] as List?)
+          ?.map(_asMap)
+          .whereType<Map<String, dynamic>>()
+          .where((s) => ((s['season_number'] as num?)?.toInt() ?? 0) > 0)
+          .take(8)
+          .toList(growable: false);
+
+      final epTitles = <String>[];
+      final epMinutes = <int>[];
+      if (seasons != null && seasons.isNotEmpty) {
+        for (final season in seasons) {
+          final sNum = (season['season_number'] as num).toInt();
+          try {
+            final sRes = await _dio.get<dynamic>(
+              '$tmdbBaseUrl/tv/$tmdbId/season/$sNum',
+              queryParameters: baseQuery,
+              options: Options(headers: headers),
+            );
+            final sData = _asMap(sRes.data);
+            final eps = sData?['episodes'];
+            if (eps is List) {
+              for (final rawEp in eps) {
+                final epMap = _asMap(rawEp);
+                if (epMap == null) continue;
+                epTitles.add((epMap['name'] as String?)?.trim() ?? '');
+                final rt = (epMap['runtime'] as num?)?.toInt();
+                if (rt != null && rt > 0) epMinutes.add(rt);
+              }
+            }
+          } catch (_) {}
+        }
+      }
+
+      final resolvedEps = totalEps > 0 ? totalEps : epTitles.length;
+      final avgMin = epMinutes.isNotEmpty
+          ? (epMinutes.reduce((a, b) => a + b) / epMinutes.length).round()
+          : fallbackEpMin;
+      final totalMin = epMinutes.length >= resolvedEps && epMinutes.isNotEmpty
+          ? epMinutes.reduce((a, b) => a + b)
+          : (avgMin != null && resolvedEps > 0 ? avgMin * resolvedEps : null);
+
+      return MetadataCandidate(
+        externalId: candidate.externalId,
+        provider: MetadataProviderType.tmdb,
+        title: ((data['name'] as String?)?.trim().isNotEmpty == true)
+            ? (data['name'] as String).trim()
+            : candidate.title,
+        originalTitle: candidate.originalTitle,
+        category: candidate.category,
+        year: candidate.year,
+        posterUrl: candidate.posterUrl,
+        totalEpisodes: resolvedEps,
+        overview: ((data['overview'] as String?)?.trim().isNotEmpty == true)
+            ? (data['overview'] as String).trim()
+            : candidate.overview,
+        rating: _numToDouble(data['vote_average']) ?? candidate.rating,
+        isReleased: (data['status'] as String?) == 'Ended',
+        emblemId: candidate.emblemId,
+        externalUrl: 'https://www.themoviedb.org/tv/$tmdbId',
+        episodeTitles: epTitles,
+        episodeDurationMin: avgMin,
+        totalRuntimeMin: totalMin,
+      );
+    } catch (_) {
+      return candidate;
+    }
+  }
+
+  /// 跨源补充每集名称（当豆瓣等站点未直接返回分集名时，自动尝试从 Bangumi / TMDB 匹配收录）
+  Future<({List<String> titles, int? epMin, int? totalMin})>
+  _crossFetchEpisodeTitles(String title, String category) async {
+    try {
+      final bgmHits = await searchBangumi(title, limit: 3);
+      if (bgmHits.isNotEmpty) {
+        final exact = bgmHits.firstWhere(
+          (e) => e.title.trim() == title.trim(),
+          orElse: () => bgmHits.first,
+        );
+        final detail = await fetchBangumiDetail(exact);
+        if (detail.episodeTitles.isNotEmpty) {
+          return (
+            titles: detail.episodeTitles,
+            epMin: detail.episodeDurationMin,
+            totalMin: detail.totalRuntimeMin,
+          );
+        }
+      }
+    } catch (_) {}
+
+    if (hasTmdbKey) {
+      try {
+        final tmdbHits = await searchTmdb(title, limit: 3);
+        final tvHit = tmdbHits
+            .where((e) => e.externalId.startsWith('tmdb_tv_'))
+            .firstOrNull;
+        if (tvHit != null) {
+          final detail = await fetchTmdbDetail(tvHit);
+          if (detail.episodeTitles.isNotEmpty) {
+            return (
+              titles: detail.episodeTitles,
+              epMin: detail.episodeDurationMin,
+              totalMin: detail.totalRuntimeMin,
+            );
+          }
+        }
+      } catch (_) {}
+    }
+
+    return (titles: const <String>[], epMin: null, totalMin: null);
+  }
+
+  /// 补全豆瓣条目详情（简介、海报、集数、评分、真实时长 + 自动跨源收录每集名称）
   Future<MetadataCandidate> fetchDoubanDetail(
     MetadataCandidate candidate,
   ) async {
@@ -386,9 +726,36 @@ class MetadataService {
         final ratingMap = _asMap(data['rating']);
         final durationList = data['durations'];
         final isMovie = kind == 'movie';
+        final parsedDurMin = _parseDurationMinutes(durationList);
         final episodes =
             (data['episodes_count'] as num?)?.toInt() ??
             (durationList is List && durationList.isNotEmpty ? 1 : 0);
+
+        List<String> episodeTitles = const <String>[];
+        int? epMin = parsedDurMin;
+        int? totalMin = isMovie
+            ? parsedDurMin
+            : (parsedDurMin != null && episodes > 0
+                  ? parsedDurMin * episodes
+                  : null);
+
+        // 非电影剧集自动跨源收录每集名字
+        if (!isMovie && episodes != 1) {
+          final enriched = await _crossFetchEpisodeTitles(
+            title,
+            candidate.category,
+          );
+          if (enriched.titles.isNotEmpty) {
+            episodeTitles = enriched.titles;
+          }
+          epMin ??= enriched.epMin;
+          totalMin ??= enriched.totalMin;
+        }
+
+        final finalEpisodes = isMovie
+            ? 1
+            : (episodes > 0 ? episodes : episodeTitles.length);
+
         return MetadataCandidate(
           externalId: candidate.externalId,
           provider: MetadataProviderType.douban,
@@ -397,7 +764,7 @@ class MetadataService {
           category: candidate.category,
           year: (data['year'] as String?)?.trim() ?? candidate.year,
           posterUrl: poster,
-          totalEpisodes: isMovie ? 1 : episodes,
+          totalEpisodes: finalEpisodes,
           overview: (data['intro'] as String?)?.trim() ?? candidate.overview,
           rating: ratingMap != null
               ? _numToDouble(ratingMap['value']) ?? candidate.rating
@@ -405,6 +772,9 @@ class MetadataService {
           isReleased: data['is_released'] == true,
           emblemId: ReelEmblems.forSeed(title).id,
           externalUrl: candidate.externalUrl,
+          episodeTitles: episodeTitles,
+          episodeDurationMin: epMin,
+          totalRuntimeMin: totalMin,
         );
       } catch (_) {
         // 尝试另一种条目类型
@@ -490,7 +860,7 @@ class MetadataService {
     }
   }
 
-  /// 补全 B 站视频详情（简介、海报）
+  /// 补全 B 站视频详情（简介、海报、分P名称与真实总时长）
   Future<MetadataCandidate> fetchBilibiliDetail(
     MetadataCandidate candidate,
   ) async {
@@ -500,6 +870,26 @@ class MetadataService {
     final title = (view['title'] as String?)?.trim();
     final pic = (view['pic'] as String?)?.trim() ?? '';
     final owner = _asMap(view['owner']);
+    final pages = view['pages'];
+    final epTitles = <String>[];
+    var totalSec = (view['duration'] as num?)?.toInt() ?? 0;
+    if (pages is List && pages.isNotEmpty) {
+      var pageSum = 0;
+      for (final rawPage in pages) {
+        final pm = _asMap(rawPage);
+        if (pm == null) continue;
+        final part = (pm['part'] as String?)?.trim() ?? '';
+        if (part.isNotEmpty) epTitles.add(part);
+        pageSum += (pm['duration'] as num?)?.toInt() ?? 0;
+      }
+      if (pageSum > totalSec) totalSec = pageSum;
+    }
+    final totalMin = totalSec > 0 ? (totalSec / 60).round().clamp(1, 99999) : null;
+    final epCount = epTitles.isNotEmpty ? epTitles.length : 1;
+    final avgMin = totalMin != null && epCount > 0
+        ? (totalMin / epCount).round().clamp(1, 9999)
+        : totalMin;
+
     return MetadataCandidate(
       externalId: candidate.externalId,
       provider: MetadataProviderType.bilibili,
@@ -510,10 +900,13 @@ class MetadataService {
       category: candidate.category,
       year: candidate.year,
       posterUrl: pic.isNotEmpty ? pic : candidate.posterUrl,
-      totalEpisodes: 1,
+      totalEpisodes: epCount,
       overview: (view['desc'] as String?)?.trim() ?? candidate.overview,
       emblemId: candidate.emblemId,
       externalUrl: candidate.externalUrl,
+      episodeTitles: epTitles,
+      episodeDurationMin: avgMin,
+      totalRuntimeMin: totalMin,
     );
   }
 
@@ -798,84 +1191,154 @@ class MetadataService {
     return deduped;
   }
 
-  /// 猜你喜欢：优先结合本地高时长/高分作品与 TMDB/Bangumi 关联接口计算，离线时无缝回退至本地高契合待看作品
+  /// 猜你喜欢：仅基于同类型 / 同标签推荐「想看」或在线高分同类型新片，绝不乱推已在看或完全不相关的影片
   Future<LibraryRecommendation?> computeRecommendation({
     required List<MediaItem> library,
     required Map<String, int> durationByMediaId,
     required Map<String, double> ratingByMediaId,
     bool allowRemote = false,
   }) async {
-    if (library.isEmpty) return null;
+    final activeLibrary = library
+        .where((m) => MediaStatus.fromDb(m.status) != MediaStatus.browsed)
+        .toList(growable: false);
+    if (activeLibrary.isEmpty) return null;
 
-    // 找出用户观看耗时最长或评分最高的作品作为种子
+    // 1. 找出用户看完 / 高时长 / 高分作品作为口味种子
     MediaItem? anchor;
     double bestScore = -1;
-    for (final item in library) {
+    for (final item in activeLibrary) {
+      final status = MediaStatus.fromDb(item.status);
+      if (status == MediaStatus.wishlist || status == MediaStatus.dropped) {
+        continue;
+      }
       final dur = durationByMediaId[item.id] ?? 0;
       final rate = ratingByMediaId[item.id] ?? 0;
-      final score = dur / 60.0 + rate * 45.0;
+      final completedBonus = status == MediaStatus.completed ? 60.0 : 0.0;
+      final score = dur / 60.0 + rate * 45.0 + completedBonus;
       if (score > bestScore) {
         bestScore = score;
         anchor = item;
       }
     }
 
-    // 联网模式下尝试查询 TMDB 关联推荐
-    if (allowRemote &&
-        hasTmdbKey &&
-        anchor != null &&
-        anchor.id.startsWith('tmdb_')) {
-      final parts = anchor.id.split('_');
-      if (parts.length == 3 && int.tryParse(parts[2]) != null) {
-        try {
-          final remote = await _fetchTmdbRelated(
-            mediaType: parts[1],
-            tmdbId: parts[2],
-            existingIds: library.map((e) => e.id).toSet(),
-          );
-          if (remote != null) {
-            return LibraryRecommendation(
-              title:
-                  '${remote.title}${remote.year.isNotEmpty ? ' · ${remote.year}' : ''}',
-              subtitle: remote.overview.isNotEmpty
-                  ? remote.overview
-                  : '${remote.category} · TMDB 关联推荐',
-              reasonLabel: '✦ FOR YOU · 基于《${anchor.title}》的 TMDB 关联推荐',
-              remoteCandidate: remote,
-            );
-          }
-        } catch (_) {
-          // 网络失败时平滑回退本地推荐
+    final anchorMeta = anchor != null
+        ? MediaMeta.parse(anchor.metaJson)
+        : const MediaMeta();
+    final anchorTags = anchorMeta.tags.toSet();
+
+    // 2. 优先匹配本地「想看」列表中与种子同分区或有共同标签的作品
+    final wishlist = activeLibrary
+        .where(
+          (m) =>
+              MediaStatus.fromDb(m.status) == MediaStatus.wishlist &&
+              m.id != anchor?.id,
+        )
+        .toList(growable: false);
+
+    if (anchor != null && wishlist.isNotEmpty) {
+      MediaItem? bestWish;
+      int bestMatchScore = 0;
+      String matchReason = '';
+      for (final w in wishlist) {
+        final wTags = MediaMeta.parse(w.metaJson).tags.toSet();
+        final sharedTags = anchorTags.intersection(wTags);
+        final sameCat = w.category == anchor.category;
+        final matchScore = (sameCat ? 3 : 0) + sharedTags.length * 2;
+        if (matchScore > bestMatchScore) {
+          bestMatchScore = matchScore;
+          bestWish = w;
+          matchReason = sharedTags.isNotEmpty
+              ? '#${sharedTags.first}'
+              : anchor.category;
         }
+      }
+      if (bestWish != null && bestMatchScore > 0) {
+        final epHint = bestWish.currentEpTitle?.trim().isNotEmpty == true
+            ? '${bestWish.title} · ${bestWish.currentEpTitle}'
+            : bestWish.title;
+        return LibraryRecommendation(
+          title: epHint,
+          subtitle: '${bestWish.category} · 想看片单',
+          reasonLabel:
+              '✦ FOR YOU · 与《${anchor.title}》同属「$matchReason」的想看推荐',
+          localMedia: bestWish,
+        );
       }
     }
 
-    // 本地智能回退：优先挑出「想看」列表中的作品（与 prototype.html 的《千年女优》体验一致）
-    final wishlist = library
-        .where((m) => MediaStatus.fromDb(m.status) == MediaStatus.wishlist)
-        .toList(growable: false);
+    // 3. 联网模式下：优先 TMDB 关联推荐，其次按种子同分区拉取豆瓣 / Bangumi 高分未看新片
+    if (allowRemote && anchor != null) {
+      final existingIds = activeLibrary.map((e) => e.id).toSet();
+      final existingTitles = activeLibrary
+          .map((e) => e.title.trim().toLowerCase())
+          .toSet();
 
-    final candidate = wishlist.isNotEmpty
-        ? wishlist.first
-        : library.firstWhere(
-            (m) => m.id != anchor?.id,
-            orElse: () => library.first,
+      if (hasTmdbKey && anchor.id.startsWith('tmdb_')) {
+        final parts = anchor.id.split('_');
+        if (parts.length == 3 && int.tryParse(parts[2]) != null) {
+          try {
+            final remote = await _fetchTmdbRelated(
+              mediaType: parts[1],
+              tmdbId: parts[2],
+              existingIds: existingIds,
+            );
+            if (remote != null) {
+              return LibraryRecommendation(
+                title:
+                    '${remote.title}${remote.year.isNotEmpty ? ' · ${remote.year}' : ''}',
+                subtitle: remote.overview.isNotEmpty
+                    ? remote.overview
+                    : '${remote.category} · TMDB 关联推荐',
+                reasonLabel: '✦ FOR YOU · 基于《${anchor.title}》的关联推荐',
+                remoteCandidate: remote,
+              );
+            }
+          } catch (_) {}
+        }
+      }
+
+      // 尝试拉取同类型高分佳作（排除库里已有片名）
+      try {
+        final discovered = await discoverFilms(limit: 30);
+        final sameCatRemote = discovered
+            .where(
+              (c) =>
+                  c.category == anchor!.category &&
+                  !existingIds.contains(c.externalId) &&
+                  !existingTitles.contains(c.title.trim().toLowerCase()),
+            )
+            .toList(growable: false);
+        if (sameCatRemote.isNotEmpty) {
+          final pick = sameCatRemote.first;
+          return LibraryRecommendation(
+            title:
+                '${pick.title}${pick.year.isNotEmpty ? ' · ${pick.year}' : ''}',
+            subtitle:
+                '${pick.category}${pick.rating != null ? ' · ★ ${pick.rating!.toStringAsFixed(1)}' : ''}',
+            reasonLabel:
+                '✦ FOR YOU · 看了《${anchor.title}》· 同类型高分${anchor.category}',
+            remoteCandidate: pick,
           );
+        }
+      } catch (_) {}
+    }
 
-    final epHint = candidate.currentEpTitle?.trim().isNotEmpty == true
-        ? '${candidate.title} · ${candidate.currentEpTitle}'
-        : candidate.title;
-    final reason = anchor != null && anchor.id != candidate.id
-        ? '✦ FOR YOU · 基于你对《${anchor.title}》的高时长记录推荐'
-        : '✦ FOR YOU · 基于你的高时长记录推荐';
+    // 4. 若用户仍有其他分区的想看片单，诚实展示待看提醒，不强行编造跨类型关联
+    if (wishlist.isNotEmpty) {
+      final pick = wishlist.first;
+      final epHint = pick.currentEpTitle?.trim().isNotEmpty == true
+          ? '${pick.title} · ${pick.currentEpTitle}'
+          : pick.title;
+      return LibraryRecommendation(
+        title: epHint,
+        subtitle: '${pick.category} · 想看片单',
+        reasonLabel: '✦ PLAYBILL · 待看片单提醒',
+        localMedia: pick,
+      );
+    }
 
-    return LibraryRecommendation(
-      title: epHint,
-      subtitle:
-          '${candidate.category} · ${MediaStatus.fromDb(candidate.status).label}',
-      reasonLabel: reason,
-      localMedia: candidate,
-    );
+    // 没有想看片单且无匹配新片时，宁缺毋滥，不乱推正在看的无关作品
+    return null;
   }
 
   Future<MetadataCandidate?> _fetchTmdbRelated({

@@ -14,6 +14,14 @@ class NoteDao extends DatabaseAccessor<AppDatabase> with _$NoteDaoMixin {
     return into(timestampNotes).insertOnConflictUpdate(entry);
   }
 
+  Stream<List<TimestampNote>> watchAll() {
+    return (select(timestampNotes)
+          ..orderBy(<OrderingTerm Function(TimestampNotes)>[
+            (t) => OrderingTerm.desc(t.createdAt),
+          ]))
+        .watch();
+  }
+
   Stream<List<TimestampNote>> watchByMediaId(String mediaId) {
     return (select(timestampNotes)
           ..where((t) => t.mediaId.equals(mediaId))

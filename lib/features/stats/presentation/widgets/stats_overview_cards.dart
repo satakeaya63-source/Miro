@@ -490,28 +490,128 @@ class TimelineLedgerCard extends StatelessWidget {
                               onTap: () async {
                                 final confirmed = await showDialog<bool>(
                                   context: context,
-                                  builder: (ctx) => AlertDialog(
+                                  builder: (ctx) => Dialog(
                                     backgroundColor: palette.surface,
-                                    title: const Text('删除这条观看记录？'),
-                                    content: Text(
-                                      '${entry.mediaTitle} · '
-                                      '${DurationFormatter.formatCompact(entry.wallDurationSec)}',
+                                    shape: const RoundedRectangleBorder(),
+                                    insetPadding: const EdgeInsets.symmetric(
+                                      horizontal: 24,
+                                      vertical: 24,
                                     ),
-                                    actions: <Widget>[
-                                      TextButton(
-                                        onPressed: () =>
-                                            Navigator.of(ctx).pop(false),
-                                        child: const Text('保留'),
+                                    child: Container(
+                                      constraints: const BoxConstraints(
+                                        maxWidth: 360,
                                       ),
-                                      TextButton(
-                                        key: const Key(
-                                          'timeline-delete-confirm',
+                                      decoration: BoxDecoration(
+                                        color: palette.surface,
+                                        border: Border.all(
+                                          color: palette.borderStrong,
+                                          width: 1.5,
                                         ),
-                                        onPressed: () =>
-                                            Navigator.of(ctx).pop(true),
-                                        child: const Text('删除'),
+                                        boxShadow: <BoxShadow>[
+                                          BoxShadow(
+                                            color: palette.borderStrong,
+                                            offset: const Offset(4, 4),
+                                          ),
+                                        ],
                                       ),
-                                    ],
+                                      padding: const EdgeInsets.all(18),
+                                      child: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.stretch,
+                                        children: <Widget>[
+                                          Text(
+                                            'DELETE LOG · 确认删除',
+                                            style: TextStyle(
+                                              fontFamily: 'monospace',
+                                              fontSize: 10,
+                                              fontWeight: FontWeight.w700,
+                                              letterSpacing: 1.2,
+                                              color: palette.accent,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 6),
+                                          Text(
+                                            '删除这条观看记录？',
+                                            style: TextStyle(
+                                              fontFamily: 'serif',
+                                              fontSize: 18,
+                                              fontWeight: FontWeight.w700,
+                                              color: palette.text,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 8),
+                                          Text(
+                                            '${entry.mediaTitle} · '
+                                            '${DurationFormatter.formatCompact(entry.wallDurationSec)}',
+                                            style: TextStyle(
+                                              fontSize: 12.5,
+                                              color: palette.textMuted,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 16),
+                                          Row(
+                                            children: <Widget>[
+                                              Expanded(
+                                                child: GestureDetector(
+                                                  onTap: () => Navigator.of(
+                                                    ctx,
+                                                  ).pop(false),
+                                                  child: Container(
+                                                    height: 36,
+                                                    alignment: Alignment.center,
+                                                    decoration: BoxDecoration(
+                                                      border: Border.all(
+                                                        color: palette
+                                                            .borderStrong,
+                                                      ),
+                                                    ),
+                                                    child: Text(
+                                                      '保留',
+                                                      style: TextStyle(
+                                                        fontFamily: 'monospace',
+                                                        fontSize: 11,
+                                                        fontWeight:
+                                                            FontWeight.w700,
+                                                        color: palette.text,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                              const SizedBox(width: 10),
+                                              Expanded(
+                                                child: GestureDetector(
+                                                  key: const Key(
+                                                    'timeline-delete-confirm',
+                                                  ),
+                                                  onTap: () => Navigator.of(
+                                                    ctx,
+                                                  ).pop(true),
+                                                  child: Container(
+                                                    height: 36,
+                                                    alignment: Alignment.center,
+                                                    color: palette.accent,
+                                                    child: const Text(
+                                                      '删除',
+                                                      style: TextStyle(
+                                                        fontFamily: 'monospace',
+                                                        fontSize: 11,
+                                                        fontWeight:
+                                                            FontWeight.w700,
+                                                        color: Color(
+                                                          0xFFEAE5DA,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ],
+                                      ),
+                                    ),
                                   ),
                                 );
                                 if (confirmed == true) {

@@ -6,7 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../core/theme/theme_controller.dart';
 
-/// 统计中心模块化看板的 11 个内置板块（支持开关隐藏与拖拽排序，不提供删除）
+/// 统计中心模块化看板的 10 个内置板块（支持开关隐藏与拖拽排序，不提供删除）
 enum StatsModuleId {
   summary('summary', '总览档案表'),
   chronicle('chronicle', '光影编年史（年代跨度）'),
@@ -17,8 +17,7 @@ enum StatsModuleId {
   records('records', '个人最高纪录'),
   split('split', '黑胶分区偏好'),
   deviceSplit('deviceSplit', '手机 vs iPad 设备对比'),
-  completion('completion', '追剧通关率'),
-  reviews('reviews', '影评票根');
+  completion('completion', '追剧通关率');
 
   const StatsModuleId(this.key, this.title);
 

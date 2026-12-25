@@ -17,7 +17,6 @@ import '../../../data/db/app_database.dart';
 import '../../../data/db/db_provider.dart';
 import '../../../data/db/models/db_enums.dart';
 import '../../../data/db/models/media_meta.dart';
-import '../../home/providers/home_providers.dart';
 import '../../player/presentation/reel_playback_launcher.dart';
 import '../../sources/models/source_models.dart';
 import '../../sources/presentation/webview_sniffer_screen.dart';
@@ -26,23 +25,14 @@ import '../providers/category_providers.dart';
 import '../providers/library_layout_provider.dart';
 import '../providers/library_providers.dart';
 import '../services/catalog_seed.dart';
+import '../services/completed_duration_helper.dart';
 import '../services/maccms_catalog_service.dart';
 import '../services/metadata_models.dart';
 import 'widgets/library_online_results_panel.dart';
 import 'media_detail_screen.dart';
-import 'widgets/manual_log_dialog.dart';
 import 'bilibili_shell_screen.dart';
 
 /// 私人影库页（视觉严格对齐 docs/prototype.html 5.2，零装饰数字序号）
-///
-/// 结构：
-/// - 页头（ARCHIVE · 私人影库 / 馆藏剧目 / `✦ N 部`）
-/// - 内嵌轻量工具条（检索输入框 + 在线检索触发 + `源·N` 入口 + `+ 补录` 场记板）
-/// - 可展开的在线双轨检索面板（TMDB/Bangumi 元数据入库 + 规则源/WebDAV/嗅探直链）
-/// - 本周追更日历横滑条（WEEKLY AIRING）
-/// - 分区筛选条（全部 / 日漫 / 美漫 / 国产剧 / 电影）
-/// - 猜你喜欢推荐条（FOR YOU）
-/// - 透气极简 2:3 竖版电影海报网格（手机 2 列 / iPad 4 列）
 class LibraryScreen extends ConsumerStatefulWidget {
   const LibraryScreen({super.key});
 
@@ -137,9 +127,24 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     final choice = await _pickCategoryAndStatus(entry.title, entry.category);
     if (choice == null) return;
     await importCatalogEntry(ref, entry, choice.status, choice.category);
+    var addedMin = 0;
+    if (choice.status == MediaStatus.completed) {
+      final saved = await ref.read(mediaDaoProvider).getById(entry.id);
+      if (saved != null && mounted) {
+        final isWide =
+            MediaQuery.sizeOf(context).width >= ReelShell.ipadBreakpoint;
+        addedMin = await CompletedDurationHelper.ensureCompletedFullDuration(
+          ref: ref,
+          item: saved,
+          isWide: isWide,
+        );
+      }
+    }
     if (mounted) {
       _showPrintToast(
-        '已收入影库 ·《${entry.title}》${choice.status.label} · ${choice.category}',
+        addedMin > 0
+            ? '已收入影库 ·《${entry.title}》看完（已自动补全时长 ${addedMin}m）'
+            : '已收入影库 ·《${entry.title}》${choice.status.label} · ${choice.category}',
       );
     }
   }
@@ -150,46 +155,74 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     final picked = await showModalBottomSheet<String>(
       context: context,
       backgroundColor: context.reelPalette.surface,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.zero),
-      builder: (ctx) => SafeArea(
-        child: ListView(
-          key: const Key('library-filter-sheet'),
-          shrinkWrap: true,
-          children: <Widget>[
-            Padding(
-              padding: const EdgeInsets.all(14),
-              child: Text(
-                'FILTER · 按分区筛选',
-                style: TextStyle(
-                  fontFamily: 'monospace',
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                  color: ctx.reelPalette.bronze,
-                ),
-              ),
-            ),
-            ...cats.map(
-              (c) => ListTile(
-                key: Key('library-cat-$c'),
-                dense: true,
-                selected: c == current,
-                title: Text(
-                  c,
-                  style: TextStyle(
-                    color: c == current
-                        ? ctx.reelPalette.accent
-                        : ctx.reelPalette.text,
-                    fontWeight: c == current
-                        ? FontWeight.w700
-                        : FontWeight.w400,
-                  ),
-                ),
-                onTap: () => Navigator.of(ctx).pop(c),
-              ),
-            ),
-          ],
-        ),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.zero,
+        side: BorderSide(color: context.reelPalette.borderStrong, width: 1.5),
       ),
+      builder: (ctx) {
+        final p = ctx.reelPalette;
+        return SafeArea(
+          child: Column(
+            key: const Key('library-filter-sheet'),
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Container(
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
+                decoration: BoxDecoration(
+                  border: Border(bottom: BorderSide(color: p.line)),
+                ),
+                child: Row(
+                  children: <Widget>[
+                    ReelStar(size: 10, color: p.accent),
+                    const SizedBox(width: 8),
+                    Text(
+                      'FILTER · 按分区筛选',
+                      style: TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 1.2,
+                        color: p.bronze,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Flexible(
+                child: ListView(
+                  shrinkWrap: true,
+                  children: cats
+                      .map(
+                        (c) => ListTile(
+                          key: Key('library-cat-$c'),
+                          dense: true,
+                          selected: c == current,
+                          trailing: c == current
+                              ? ReelStar(size: 10, color: p.accent)
+                              : null,
+                          title: Text(
+                            c,
+                            style: TextStyle(
+                              fontFamily: 'serif',
+                              fontSize: 14,
+                              color: c == current ? p.accent : p.text,
+                              fontWeight: c == current
+                                  ? FontWeight.w700
+                                  : FontWeight.w500,
+                            ),
+                          ),
+                          onTap: () => Navigator.of(ctx).pop(c),
+                        ),
+                      )
+                      .toList(growable: false),
+                ),
+              ),
+              const SizedBox(height: 6),
+            ],
+          ),
+        );
+      },
     );
     if (picked == null) return;
     ref.read(libraryCategoryProvider.notifier).select(picked);
@@ -242,18 +275,6 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       );
   }
 
-  Future<void> _openManualLog(List<MediaItem> allMedia) async {
-    final result = await ManualLogDialog.show(
-      context: context,
-      mediaItems: allMedia,
-    );
-    if (result != null && mounted) {
-      _showPrintToast(
-        '已补录《${result.mediaTitle}》${result.episodeLabel} · ${result.minutes}m',
-      );
-    }
-  }
-
   Future<void> _importMetadataCandidate(
     MetadataCandidate candidate, {
     String? categoryOverride,
@@ -261,15 +282,9 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   }) async {
     var resolved = candidate;
     try {
-      if (candidate.provider == MetadataProviderType.douban) {
-        resolved = await ref
-            .read(metadataServiceProvider)
-            .fetchDoubanDetail(candidate);
-      } else if (candidate.provider == MetadataProviderType.bilibili) {
-        resolved = await ref
-            .read(metadataServiceProvider)
-            .fetchBilibiliDetail(candidate);
-      }
+      resolved = await ref
+          .read(metadataServiceProvider)
+          .fetchDetailWithEpisodes(candidate);
     } catch (_) {}
     var poster = (resolved.posterUrl ?? '').trim();
     if (poster.startsWith('//')) poster = 'https:$poster';
@@ -281,13 +296,32 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       category: Value(categoryOverride ?? resolved.category),
     );
     await ref.read(mediaDaoProvider).upsertMedia(companion);
+    var addedMin = 0;
+    if (status == MediaStatus.completed) {
+      final saved = await ref
+          .read(mediaDaoProvider)
+          .getById(candidate.externalId);
+      if (saved != null && mounted) {
+        final isWide =
+            MediaQuery.sizeOf(context).width >= ReelShell.ipadBreakpoint;
+        addedMin = await CompletedDurationHelper.ensureCompletedFullDuration(
+          ref: ref,
+          item: saved,
+          isWide: isWide,
+        );
+      }
+    }
     unawaited(
       ref
           .read(cloudSyncControllerProvider.notifier)
           .markDirtyAndSilentPush('import_meta_${candidate.externalId}'),
     );
     if (mounted) {
-      _showPrintToast('已将《${candidate.title}》收入私人影库');
+      _showPrintToast(
+        addedMin > 0
+            ? '已将《${candidate.title}》收入并标为看完（已自动补全时长 ${addedMin}m）'
+            : '已将《${candidate.title}》收入私人影库',
+      );
     }
   }
 
@@ -699,21 +733,39 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     if (action == null || !mounted) return;
     if (action.startsWith('status:')) {
       final statusVal = MediaStatus.fromDb(action.substring('status:'.length));
-      await ref
-          .read(mediaDaoProvider)
-          .updatePlaybackProgress(
-            mediaId: item.id,
-            currentEpisode: item.currentEpisode,
-            lastPositionSec: item.lastPositionSec,
-            status: statusVal,
+      if (statusVal == MediaStatus.completed) {
+        final isWide =
+            MediaQuery.sizeOf(context).width >= ReelShell.ipadBreakpoint;
+        final addedMin =
+            await CompletedDurationHelper.ensureCompletedFullDuration(
+              ref: ref,
+              item: item,
+              isWide: isWide,
+            );
+        if (mounted) {
+          _showPrintToast(
+            addedMin > 0
+                ? '《${item.title}》已标为看完，并自动补全全片时长 ${addedMin}m'
+                : '《${item.title}》状态已更新为「看完」',
           );
-      unawaited(
-        ref
-            .read(cloudSyncControllerProvider.notifier)
-            .markDirtyAndSilentPush('media_status_${item.id}'),
-      );
-      if (mounted) {
-        _showPrintToast('《${item.title}》状态已更新为「${statusVal.label}」');
+        }
+      } else {
+        await ref
+            .read(mediaDaoProvider)
+            .updatePlaybackProgress(
+              mediaId: item.id,
+              currentEpisode: item.currentEpisode,
+              lastPositionSec: item.lastPositionSec,
+              status: statusVal,
+            );
+        unawaited(
+          ref
+              .read(cloudSyncControllerProvider.notifier)
+              .markDirtyAndSilentPush('media_status_${item.id}'),
+        );
+        if (mounted) {
+          _showPrintToast('《${item.title}》状态已更新为「${statusVal.label}」');
+        }
       }
     } else if (action == 'search_sources') {
       _searchController.text = item.title;
@@ -739,6 +791,121 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     }
   }
 
+  Future<void> _openSortSheet() async {
+    final current = ref.read(librarySortProvider);
+    final picked = await showModalBottomSheet<LibrarySortMode>(
+      context: context,
+      backgroundColor: context.reelPalette.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.zero,
+        side: BorderSide(color: context.reelPalette.borderStrong, width: 1.5),
+      ),
+      builder: (ctx) {
+        final p = ctx.reelPalette;
+        return SafeArea(
+          child: Column(
+            key: const Key('library-sort-sheet'),
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Container(
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
+                decoration: BoxDecoration(
+                  border: Border(bottom: BorderSide(color: p.line)),
+                ),
+                child: Row(
+                  children: <Widget>[
+                    ReelStar(size: 10, color: p.accent),
+                    const SizedBox(width: 8),
+                    Text(
+                      'SORT · 馆藏排序方式',
+                      style: TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 1.2,
+                        color: p.bronze,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              ...LibrarySortMode.values.map(
+                (m) => ListTile(
+                  key: Key('library-sort-${m.name}'),
+                  dense: true,
+                  selected: m == current,
+                  trailing: m == current
+                      ? ReelStar(size: 10, color: p.accent)
+                      : null,
+                  title: Text(
+                    m.label,
+                    style: TextStyle(
+                      fontFamily: 'serif',
+                      fontSize: 14,
+                      color: m == current ? p.accent : p.text,
+                      fontWeight: m == current
+                          ? FontWeight.w700
+                          : FontWeight.w500,
+                    ),
+                  ),
+                  onTap: () => Navigator.of(ctx).pop(m),
+                ),
+              ),
+              const SizedBox(height: 6),
+            ],
+          ),
+        );
+      },
+    );
+    if (picked == null) return;
+    ref.read(librarySortProvider.notifier).select(picked);
+  }
+
+  List<MediaItem> _sortLocalMedia(
+    List<MediaItem> input,
+    LibrarySortMode mode,
+  ) {
+    final list = List<MediaItem>.from(input);
+    switch (mode) {
+      case LibrarySortMode.recent:
+        list.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+      case LibrarySortMode.yearDesc:
+        list.sort((a, b) {
+          final ya = MediaMeta.parse(a.metaJson).year;
+          final yb = MediaMeta.parse(b.metaJson).year;
+          return yb.compareTo(ya);
+        });
+      case LibrarySortMode.ratingDesc:
+        list.sort((a, b) {
+          final ra = MediaMeta.parse(a.metaJson).rating ?? -1;
+          final rb = MediaMeta.parse(b.metaJson).rating ?? -1;
+          return rb.compareTo(ra);
+        });
+      case LibrarySortMode.titleAsc:
+        list.sort((a, b) => a.title.compareTo(b.title));
+    }
+    return list;
+  }
+
+  List<CatalogEntry> _sortCatalogEntries(
+    List<CatalogEntry> input,
+    LibrarySortMode mode,
+  ) {
+    final list = List<CatalogEntry>.from(input);
+    switch (mode) {
+      case LibrarySortMode.recent:
+        break;
+      case LibrarySortMode.yearDesc:
+        list.sort((a, b) => b.year.compareTo(a.year));
+      case LibrarySortMode.ratingDesc:
+        break;
+      case LibrarySortMode.titleAsc:
+        list.sort((a, b) => a.title.compareTo(b.title));
+    }
+    return list;
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = context.reelPalette;
@@ -748,25 +915,27 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       (_, next) => _onQueryChanged(next),
     );
     final selectedCat = ref.watch(libraryCategoryProvider);
+    final sortMode = ref.watch(librarySortProvider);
     final query = ref.watch(libraryQueryProvider);
     final allMedia =
         ref.watch(allLibraryMediaProvider).value ?? const <MediaItem>[];
-    final filteredMedia =
+    final rawFilteredMedia =
         ref.watch(filteredLibraryMediaProvider).value ?? const <MediaItem>[];
+    final filteredMedia = _sortLocalMedia(rawFilteredMedia, sortMode);
     final queryNow = query.trim();
     final localIds = allMedia.map((m) => m.id).toSet();
-    final catalogItems = _catalogItems
-        .where(
-          (e) =>
-              !localIds.contains(e.id) &&
-              (selectedCat == '全部' || e.category == selectedCat) &&
-              (queryNow.isEmpty || e.title.contains(queryNow)),
-        )
-        .toList();
+    final catalogItems = _sortCatalogEntries(
+      _catalogItems
+          .where(
+            (e) =>
+                !localIds.contains(e.id) &&
+                (selectedCat == '全部' || e.category == selectedCat) &&
+                (queryNow.isEmpty || e.title.contains(queryNow)),
+          )
+          .toList(),
+      sortMode,
+    );
     final airingList = ref.watch(weeklyAiringProvider);
-    final sources =
-        ref.watch(videoSourcesStreamProvider).value ?? const <VideoSource>[];
-    final activeSourceCount = sources.where((s) => s.enabled).length;
     final recommendation = ref.watch(libraryRecommendationProvider).value;
     final onlineState = ref.watch(libraryOnlineSearchProvider);
     final mode = ref.watch(libraryModeProvider);
@@ -804,18 +973,22 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                         .read(libraryModeProvider.notifier)
                         .select('library'),
                     child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 6,
-                      ),
+                      height: 32,
+                      padding: const EdgeInsets.symmetric(horizontal: 11),
+                      alignment: Alignment.center,
                       decoration: BoxDecoration(
-                        border: Border.all(color: palette.borderStrong),
+                        color: palette.surface,
+                        border: Border.all(
+                          color: palette.borderStrong,
+                          width: 1.4,
+                        ),
                       ),
                       child: Text(
-                        '片库',
+                        '返回馆藏',
                         style: TextStyle(
                           fontFamily: 'monospace',
                           fontSize: 10.5,
+                          fontWeight: FontWeight.w700,
                           color: palette.text,
                         ),
                       ),
@@ -830,6 +1003,9 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       );
     }
 
+    final filterActive = selectedCat != '全部';
+    final sortActive = sortMode != LibrarySortMode.recent;
+
     return SafeArea(
       bottom: false,
       child: CustomScrollView(
@@ -840,7 +1016,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
             padding: const EdgeInsets.fromLTRB(16, 18, 16, 12),
             sliver: SliverList(
               delegate: SliverChildListDelegate(<Widget>[
-                // 1. 页头（与 prototype.html 一致，无装饰序号）
+                // 1. 页头 + 统一尺寸版画风顶栏操作键（B站 / 排序 / 筛选）
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   crossAxisAlignment: CrossAxisAlignment.end,
@@ -873,184 +1049,133 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                         ],
                       ),
                     ),
-                    const SizedBox(width: 6),
-                    GestureDetector(
-                      key: const Key('library-mode-bilibili'),
-                      onTap: () => ref
-                          .read(libraryModeProvider.notifier)
-                          .select('bilibili'),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 5,
+                    const SizedBox(width: 8),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        _LibraryHeaderBtn(
+                          key: const Key('library-mode-bilibili'),
+                          label: 'B站 ↗',
+                          active: false,
+                          onTap: () => ref
+                              .read(libraryModeProvider.notifier)
+                              .select('bilibili'),
                         ),
-                        decoration: BoxDecoration(
-                          border: Border.all(color: palette.accent),
+                        const SizedBox(width: 6),
+                        _LibraryHeaderBtn(
+                          key: const Key('library-sort-button'),
+                          label: sortActive ? '排序 ·' : '排序',
+                          active: sortActive,
+                          onTap: _openSortSheet,
                         ),
-                        child: Text(
-                          'B站 ↗',
-                          style: TextStyle(
-                            fontFamily: 'monospace',
-                            fontSize: 10,
-                            fontWeight: FontWeight.w700,
-                            color: palette.accent,
-                          ),
+                        const SizedBox(width: 6),
+                        _LibraryHeaderBtn(
+                          key: const Key('library-filter-button'),
+                          label: filterActive ? selectedCat : '筛选',
+                          active: filterActive,
+                          onTap: _openFilterSheet,
                         ),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    GestureDetector(
-                      key: const Key('library-filter-button'),
-                      onTap: _openFilterSheet,
-                      child: Container(
-                        padding: const EdgeInsets.all(7),
-                        decoration: BoxDecoration(
-                          border: Border.all(color: palette.accent),
-                        ),
-                        child: Icon(
-                          Icons.filter_list,
-                          size: 16,
-                          color: selectedCat == '全部'
-                              ? palette.accent
-                              : palette.bronze,
-                        ),
-                      ),
+                      ],
                     ),
                   ],
                 ),
                 const SizedBox(height: 14),
 
-                // 2. 内嵌轻量工具条（全局搜索框 / 源状态入口 / + 补录）
+                // 2. 极简版画检索条（去除源计数与补录，视觉更轻盈耐看）
                 Container(
                   key: const Key('library-wire-toolbar'),
+                  height: 42,
                   decoration: BoxDecoration(
                     color: palette.surface,
                     border: Border.all(color: palette.borderStrong, width: 1.5),
+                    boxShadow: <BoxShadow>[
+                      BoxShadow(
+                        color: palette.shadowHard,
+                        offset: const Offset(3, 3),
+                        blurRadius: 0,
+                      ),
+                    ],
                   ),
-                  child: IntrinsicHeight(
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: <Widget>[
-                        Expanded(
-                          child: Row(
-                            children: <Widget>[
-                              Padding(
-                                padding: const EdgeInsets.only(
-                                  left: 10,
-                                  right: 6,
-                                ),
-                                child: Text(
-                                  '⌕',
-                                  style: TextStyle(
-                                    fontFamily: 'monospace',
-                                    fontSize: 13,
-                                    color: palette.accent,
-                                  ),
-                                ),
-                              ),
-                              Expanded(
-                                child: TextField(
-                                  key: const Key('library-search-input'),
-                                  controller: _searchController,
-                                  onChanged: (val) {
-                                    ref
-                                        .read(libraryQueryProvider.notifier)
-                                        .update(val);
-                                    if (val.trim().isEmpty &&
-                                        onlineState.hasSession) {
-                                      ref
-                                          .read(
-                                            libraryOnlineSearchProvider
-                                                .notifier,
-                                          )
-                                          .clear();
-                                    }
-                                  },
-                                  onSubmitted: (val) => ref
-                                      .read(
-                                        libraryOnlineSearchProvider.notifier,
-                                      )
-                                      .searchOnline(val),
-                                  style: TextStyle(
-                                    fontFamily: 'monospace',
-                                    fontSize: 12,
-                                    color: palette.text,
-                                  ),
-                                  decoration: InputDecoration(
-                                    isDense: true,
-                                    border: InputBorder.none,
-                                    hintText: '检索片名或分区...',
-                                    hintStyle: TextStyle(
-                                      fontFamily: 'monospace',
-                                      fontSize: 11.5,
-                                      color: palette.textMuted,
-                                    ),
-                                    contentPadding: const EdgeInsets.symmetric(
-                                      vertical: 10,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              if (query.trim().isNotEmpty)
-                                GestureDetector(
-                                  key: const Key('library-online-search-btn'),
-                                  onTap: () => ref
-                                      .read(
-                                        libraryOnlineSearchProvider.notifier,
-                                      )
-                                      .searchOnline(query),
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 8,
-                                      vertical: 6,
-                                    ),
-                                    child: Text(
-                                      '在线',
-                                      style: TextStyle(
-                                        fontFamily: 'monospace',
-                                        fontSize: 10,
-                                        fontWeight: FontWeight.w700,
-                                        color: palette.accent,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                            ],
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      Container(
+                        width: 36,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          border: Border(
+                            right: BorderSide(color: palette.line, width: 1),
                           ),
                         ),
-                        // 影视源状态按钮（点击前往设置页管理源）
-                        GestureDetector(
-                          key: const Key('library-source-status-btn'),
-                          onTap: () => ref
-                              .read(activeTabProvider.notifier)
-                              .select(ReelTab.settings),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 11),
-                            alignment: Alignment.center,
-                            decoration: BoxDecoration(
-                              border: Border(
-                                left: BorderSide(
-                                  color: palette.borderStrong,
-                                  width: 1.5,
-                                ),
-                              ),
+                        child: ReelStar(size: 11, color: palette.accent),
+                      ),
+                      Expanded(
+                        child: TextField(
+                          key: const Key('library-search-input'),
+                          controller: _searchController,
+                          onChanged: (val) {
+                            ref
+                                .read(libraryQueryProvider.notifier)
+                                .update(val);
+                            if (val.trim().isEmpty && onlineState.hasSession) {
+                              ref
+                                  .read(libraryOnlineSearchProvider.notifier)
+                                  .clear();
+                            }
+                          },
+                          onSubmitted: (val) => ref
+                              .read(libraryOnlineSearchProvider.notifier)
+                              .searchOnline(val),
+                          style: TextStyle(
+                            fontFamily: 'serif',
+                            fontSize: 13,
+                            color: palette.text,
+                          ),
+                          decoration: InputDecoration(
+                            isDense: true,
+                            border: InputBorder.none,
+                            hintText: '搜索片名、番剧或电影…',
+                            hintStyle: TextStyle(
+                              fontFamily: 'monospace',
+                              fontSize: 11.5,
+                              color: palette.textMuted,
                             ),
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 11,
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (query.trim().isNotEmpty) ...<Widget>[
+                        GestureDetector(
+                          onTap: () {
+                            _searchController.clear();
+                            ref.read(libraryQueryProvider.notifier).clear();
+                            ref
+                                .read(libraryOnlineSearchProvider.notifier)
+                                .clear();
+                          },
+                          child: Container(
+                            width: 32,
+                            alignment: Alignment.center,
                             child: Text(
-                              '源·$activeSourceCount',
+                              '✕',
                               style: TextStyle(
                                 fontFamily: 'monospace',
                                 fontSize: 11,
-                                color: palette.text,
+                                color: palette.textMuted,
                               ),
                             ),
                           ),
                         ),
-                        // 手动场记板补录按钮
                         GestureDetector(
-                          key: const Key('library-manual-log-btn'),
-                          onTap: () => _openManualLog(allMedia),
+                          key: const Key('library-online-search-btn'),
+                          onTap: () => ref
+                              .read(libraryOnlineSearchProvider.notifier)
+                              .searchOnline(query),
                           child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                            padding: const EdgeInsets.symmetric(horizontal: 13),
                             alignment: Alignment.center,
                             decoration: BoxDecoration(
                               color: palette.accent,
@@ -1062,18 +1187,19 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                               ),
                             ),
                             child: const Text(
-                              '+ 补录',
+                              '在线检索',
                               style: TextStyle(
                                 fontFamily: 'monospace',
-                                fontSize: 11,
+                                fontSize: 10.5,
                                 fontWeight: FontWeight.w700,
+                                letterSpacing: 0.6,
                                 color: Color(0xFFEAE5DA),
                               ),
                             ),
                           ),
                         ),
                       ],
-                    ),
+                    ],
                   ),
                 ),
 
@@ -1547,6 +1673,58 @@ class _CatalogPosterCard extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _LibraryHeaderBtn extends StatelessWidget {
+  const _LibraryHeaderBtn({
+    super.key,
+    required this.label,
+    required this.active,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool active;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.reelPalette;
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        height: 32,
+        constraints: const BoxConstraints(minWidth: 52),
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: active ? palette.accent : palette.surface,
+          border: Border.all(
+            color: active ? palette.accent : palette.borderStrong,
+            width: 1.4,
+          ),
+          boxShadow: <BoxShadow>[
+            BoxShadow(
+              color: palette.shadowHard,
+              offset: const Offset(2, 2),
+              blurRadius: 0,
+            ),
+          ],
+        ),
+        child: Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontFamily: 'monospace',
+            fontSize: 10.5,
+            fontWeight: FontWeight.w700,
+            color: active ? const Color(0xFFEAE5DA) : palette.text,
+          ),
+        ),
       ),
     );
   }

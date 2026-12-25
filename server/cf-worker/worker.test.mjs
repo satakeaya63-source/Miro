@@ -160,3 +160,99 @@ test("encrypted media PUT/GET and 500 KB size guard", async () => {
   );
   assert.equal(missingResp.status, 404);
 });
+
+test("VPN-free update channel endpoints work without R2 bucket", async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async (input) => {
+      const urlStr = String(input);
+      if (urlStr.includes("/releases/latest")) {
+        return new Response(
+          JSON.stringify({
+            tag_name: "latest",
+            name: "ReelLog Latest (Build 3012)",
+            body: "优化放映机播放页与镭射影评票",
+            published_at: "2026-12-25T00:00:00Z",
+            assets: [
+              {
+                name: "update-manifest.json",
+                size: 128,
+                browser_download_url:
+                  "https://github.com/satakeaya63-source/Miro/releases/download/latest/update-manifest.json",
+              },
+              {
+                name: "ReelLog-arm64-v8a.apk",
+                size: 28000000,
+                browser_download_url:
+                  "https://github.com/satakeaya63-source/Miro/releases/download/latest/ReelLog-arm64-v8a.apk",
+              },
+              {
+                name: "ReelLog-universal.apk",
+                size: 46000000,
+                browser_download_url:
+                  "https://github.com/satakeaya63-source/Miro/releases/download/latest/ReelLog-universal.apk",
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (urlStr.endsWith("update-manifest.json")) {
+        return new Response(
+          JSON.stringify({
+            version: "1.1.12",
+            build_number: 3012,
+            signing_mode: "release",
+            published_at: "2026-12-25T01:00:00Z",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (urlStr.endsWith("ReelLog-arm64-v8a.apk")) {
+        return new Response(new Uint8Array([80, 75, 3, 4]), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/octet-stream",
+            "Content-Length": "4",
+          },
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    };
+
+    // Note: no REEL_BUCKET configured in env
+    const env = { GITHUB_REPO: "satakeaya63-source/Miro" };
+    const latestResp = await worker.fetch(
+      new Request("https://updates.test/api/update/latest"),
+      env
+    );
+    assert.equal(latestResp.status, 200);
+    const data = await latestResp.json();
+    assert.equal(data.version, "1.1.12");
+    assert.equal(data.build_number, 3012);
+    assert.equal(data.signing_mode, "release");
+    assert.equal(
+      data.assets.arm64.url,
+      "https://updates.test/api/update/download/ReelLog-arm64-v8a.apk?tag=latest"
+    );
+
+    const dlResp = await worker.fetch(new Request(data.assets.arm64.url), env);
+    assert.equal(dlResp.status, 200);
+    assert.equal(
+      dlResp.headers.get("Content-Type"),
+      "application/vnd.android.package-archive"
+    );
+    const bytes = new Uint8Array(await dlResp.arrayBuffer());
+    assert.deepEqual(bytes, new Uint8Array([80, 75, 3, 4]));
+
+    // Reject non-apk downloads
+    const badDl = await worker.fetch(
+      new Request("https://updates.test/api/update/download/secret.txt"),
+      env
+    );
+    assert.equal(badDl.status, 400);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+

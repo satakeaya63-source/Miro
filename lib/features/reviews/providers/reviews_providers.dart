@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/utils/duration_formatter.dart';
 import '../../../data/db/app_database.dart';
 import '../../../data/db/db_provider.dart';
+import '../../../data/db/models/media_meta.dart';
 import '../../../data/db/models/stats_models.dart';
 
 /// 影评票根展示聚合模型
@@ -14,6 +15,9 @@ class ReviewTicketItem {
     required this.mediaTitle,
     required this.category,
     required this.reelLetter,
+    this.posterUrl,
+    this.posterKey,
+    this.year = '',
   });
 
   final Review review;
@@ -22,6 +26,11 @@ class ReviewTicketItem {
 
   /// A..Z 胶卷代号（严禁出现 01/02/03 序号，对齐 prototype.html）
   final String reelLetter;
+
+  /// 作品封面（供镭射电影票正面展示）
+  final String? posterUrl;
+  final String? posterKey;
+  final String year;
 
   /// 解析 watchedSummary（如 "2026.12.16 · 11h 20m"）为 (datePart, durationPart)
   (String, String) get summaryParts {
@@ -47,6 +56,20 @@ class ReviewTicketItem {
     final day = d.day.toString().padLeft(2, '0');
     return '${d.year}.$m.$day';
   }
+}
+
+/// 全局快门笔记聚合展示项（附带影片标题与分区）
+@immutable
+class ShutterNoteItem {
+  const ShutterNoteItem({
+    required this.note,
+    required this.mediaTitle,
+    required this.category,
+  });
+
+  final TimestampNote note;
+  final String mediaTitle;
+  final String category;
 }
 
 /// 撰写影评时自动带入的单部作品上下文（观影起止日期、总耗时、快门时间戳笔记）
@@ -96,7 +119,11 @@ final _rawActiveReviewsProvider = StreamProvider<List<Review>>(
   (ref) => ref.watch(reviewDaoProvider).watchActiveReviews(),
 );
 
-/// 实时活跃票根流（关联作品名、分区与 A..Z 胶卷代号）
+final _rawAllNotesProvider = StreamProvider<List<TimestampNote>>(
+  (ref) => ref.watch(noteDaoProvider).watchAll(),
+);
+
+/// 实时活跃票根流（关联作品名、封面、分区与 A..Z 胶卷代号）
 final reviewTicketsProvider = Provider<AsyncValue<List<ReviewTicketItem>>>((
   ref,
 ) {
@@ -112,14 +139,42 @@ final reviewTicketsProvider = Provider<AsyncValue<List<ReviewTicketItem>>>((
     return List<ReviewTicketItem>.generate(reviews.length, (index) {
       final review = reviews[index];
       final media = mediaMap[review.mediaId];
+      final meta = media != null ? MediaMeta.parse(media.metaJson) : null;
       final letter = letters[index % letters.length];
       return ReviewTicketItem(
         review: review,
         mediaTitle: media?.title ?? review.mediaId,
         category: media?.category ?? '剧目',
         reelLetter: letter,
+        posterUrl: media?.posterUrl,
+        posterKey: meta?.posterKey,
+        year: meta?.year ?? '',
       );
     }, growable: false);
+  });
+});
+
+/// 实时全局快门笔记流（关联片名与分区，供「统计 -> 评论 -> 快门笔记」展示）
+final allShutterNotesProvider = Provider<AsyncValue<List<ShutterNoteItem>>>((
+  ref,
+) {
+  final notesAsync = ref.watch(_rawAllNotesProvider);
+  final mediaAsync = ref.watch(_allMediaStreamProvider);
+
+  return notesAsync.whenData((notes) {
+    final mediaMap = <String, MediaItem>{
+      for (final m in mediaAsync.value ?? const <MediaItem>[]) m.id: m,
+    };
+    return notes
+        .map((n) {
+          final media = mediaMap[n.mediaId];
+          return ShutterNoteItem(
+            note: n,
+            mediaTitle: media?.title ?? n.mediaId,
+            category: media?.category ?? '剧目',
+          );
+        })
+        .toList(growable: false);
   });
 });
 

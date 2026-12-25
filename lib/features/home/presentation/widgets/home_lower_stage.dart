@@ -32,8 +32,8 @@ class HomeLowerStage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final padding = isWide
-        ? const EdgeInsets.fromLTRB(28, 4, 28, 20)
-        : const EdgeInsets.fromLTRB(18, 6, 18, 18);
+        ? const EdgeInsets.fromLTRB(28, 8, 28, 20)
+        : const EdgeInsets.fromLTRB(18, 12, 18, 22);
 
     final hero = _ProgramHero(
       item: activeItem,
@@ -54,7 +54,7 @@ class HomeLowerStage extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           const _IndustrialRulerBar(),
-          const SizedBox(height: 13),
+          const SizedBox(height: 14),
           if (isWide)
             Row(
               crossAxisAlignment: CrossAxisAlignment.end,
@@ -67,7 +67,7 @@ class HomeLowerStage extends StatelessWidget {
           else
             Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[hero, const SizedBox(height: 14), schedule],
+              children: <Widget>[hero, const SizedBox(height: 18), schedule],
             ),
         ],
       ),

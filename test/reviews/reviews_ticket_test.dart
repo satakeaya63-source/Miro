@@ -76,17 +76,13 @@ void main() {
       await tester.tap(find.byKey(const Key('nav-tab-stats')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 250));
-      await tester.scrollUntilVisible(
-        find.byKey(const Key('stats-card-reviews')),
-        300,
-        scrollable: find
-            .descendant(
-              of: find.byKey(const Key('stats-screen')),
-              matching: find.byType(Scrollable),
-            )
-            .first,
-      );
+      expect(find.text('光影账簿'), findsOneWidget);
+
+      // Switch to Comments sub-page (评论 -> 影评 / 快门笔记)
+      await tester.tap(find.byKey(const Key('stats-subtab-comments')));
       await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+
       expect(
         find.byKey(const Key('cinema-ticket-seed-review-frieren')),
         findsOneWidget,
@@ -108,6 +104,19 @@ void main() {
       final toggled = await db.reviewDao.getById('seed-review-frieren');
       expect(toggled, isNotNull);
       expect(toggled!.ticketStyle, TicketStyle.dark.dbValue);
+
+      // Check Shutter Notes sub-tab shows seeded timestamp note
+      await tester.tap(find.byKey(const Key('comments-subtab-shutterNotes')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(
+        find.byKey(const Key('shutter-note-card-note-frieren-test')),
+        findsOneWidget,
+      );
+      // Switch back to Reviews sub-tab
+      await tester.tap(find.byKey(const Key('comments-subtab-reviews')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
 
       // Open composer to print a new ticket -> verifies auto summary & shutter note insertion
       await tester.ensureVisible(
@@ -149,7 +158,7 @@ void main() {
       expect(created.content, contains('[00:16:20] 星空下的长镜头极度治愈'));
       expect(created.watchedSummary, contains('48m 13s'));
 
-      // Tap existing ticket to edit & soft-delete
+      // Tap existing ticket -> opens holographic LaserTicketDialog -> tear & flip -> edit -> soft-delete
       await tester.ensureVisible(
         find.byKey(const Key('cinema-ticket-seed-review-season')),
       );
@@ -158,7 +167,21 @@ void main() {
         find.byKey(const Key('cinema-ticket-seed-review-season')),
       );
       await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(find.byKey(const Key('laser-ticket-dialog')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('laser-ticket-flip-btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 560));
       await tester.pump(const Duration(milliseconds: 200));
+      await tester.pump(const Duration(milliseconds: 620));
+      expect(find.byKey(const Key('laser-ticket-back')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('laser-ticket-edit-btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(find.byKey(const Key('ticket-composer-dialog')), findsOneWidget);
+
       await tester.tap(find.byKey(const Key('ticket-delete-button')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 250));
@@ -172,7 +195,7 @@ void main() {
   );
 
   testWidgets(
-    'iPad landscape renders ReviewsScreen in two-column ticket grid',
+    'iPad landscape renders Comments sub-page in two-column ticket grid',
     (WidgetTester tester) async {
       tester.view.physicalSize = const Size(1024, 768);
       tester.view.devicePixelRatio = 1.0;
@@ -194,19 +217,10 @@ void main() {
       await tester.tap(find.byKey(const Key('rail-tab-stats')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 250));
-      await tester.scrollUntilVisible(
-        find.byKey(const Key('stats-card-reviews')),
-        300,
-        scrollable: find
-            .descendant(
-              of: find.byKey(const Key('stats-screen')),
-              matching: find.byType(Scrollable),
-            )
-            .first,
-      );
+      await tester.tap(find.byKey(const Key('stats-subtab-comments')));
       await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
 
-      expect(find.byKey(const Key('stats-card-reviews')), findsOneWidget);
       expect(
         find.byKey(const Key('cinema-ticket-seed-review-frieren')),
         findsOneWidget,

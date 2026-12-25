@@ -15,7 +15,10 @@ import '../features/player/presentation/sleep_guard_dialog.dart';
 import '../features/library/presentation/watched_screen.dart';
 import '../features/settings/presentation/settings_screen.dart';
 import '../features/stats/presentation/stats_screen.dart';
+import '../features/sync/models/cloud_sync_config.dart';
 import '../features/sync/providers/sync_providers.dart';
+import '../features/update/app_update_dialog.dart';
+import '../features/update/app_update_service.dart';
 
 /// 放映室 ReelLog 自适应主壳层
 ///
@@ -33,6 +36,7 @@ class ReelShell extends ConsumerStatefulWidget {
 class _ReelShellState extends ConsumerState<ReelShell>
     with WidgetsBindingObserver {
   bool _checkingSleepGuard = false;
+  bool _checkedAppUpdate = false;
 
   @override
   void initState() {
@@ -43,6 +47,7 @@ class _ReelShellState extends ConsumerState<ReelShell>
       unawaited(
         ref.read(cloudSyncControllerProvider.notifier).checkOnLaunchOrResume(),
       );
+      unawaited(_checkAppUpdateSilently());
     });
   }
 
@@ -63,6 +68,29 @@ class _ReelShellState extends ConsumerState<ReelShell>
       unawaited(
         ref.read(cloudSyncControllerProvider.notifier).syncOnBackground(),
       );
+    }
+  }
+
+  Future<void> _checkAppUpdateSilently() async {
+    if (_checkedAppUpdate || !mounted) return;
+    _checkedAppUpdate = true;
+    final endpoint = ref.read(cloudSyncControllerProvider).normalizedEndpoint;
+    if (endpoint.isEmpty || endpoint == CloudSyncState.defaultWorkerEndpoint) {
+      return;
+    }
+    try {
+      final service = ref.read(appUpdateServiceProvider);
+      final current = await service.getCurrentPackageInfo();
+      final latest = await service.fetchLatest(workerEndpoint: endpoint);
+      if (!mounted || !latest.isNewerThan(current)) return;
+      await AppUpdateDialog.show(
+        context: context,
+        current: current,
+        update: latest,
+        service: service,
+      );
+    } catch (_) {
+      // 静默忽略网络异常，不干扰正常启动
     }
   }
 
