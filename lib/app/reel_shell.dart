@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -15,7 +16,6 @@ import '../features/player/presentation/sleep_guard_dialog.dart';
 import '../features/library/presentation/watched_screen.dart';
 import '../features/settings/presentation/settings_screen.dart';
 import '../features/stats/presentation/stats_screen.dart';
-import '../features/sync/models/cloud_sync_config.dart';
 import '../features/sync/providers/sync_providers.dart';
 import '../features/update/app_update_dialog.dart';
 import '../features/update/app_update_service.dart';
@@ -72,12 +72,13 @@ class _ReelShellState extends ConsumerState<ReelShell>
   }
 
   Future<void> _checkAppUpdateSilently() async {
-    if (_checkedAppUpdate || !mounted) return;
-    _checkedAppUpdate = true;
-    final endpoint = ref.read(cloudSyncControllerProvider).normalizedEndpoint;
-    if (endpoint.isEmpty || endpoint == CloudSyncState.defaultWorkerEndpoint) {
+    if (_checkedAppUpdate || !mounted || kIsWeb ||
+        defaultTargetPlatform != TargetPlatform.android) {
       return;
     }
+    _checkedAppUpdate = true;
+    final endpoint = AppUpdateService.resolveEndpoint(
+        ref.read(cloudSyncControllerProvider));
     try {
       final service = ref.read(appUpdateServiceProvider);
       final current = await service.getCurrentPackageInfo();

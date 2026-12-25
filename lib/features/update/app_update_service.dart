@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../sync/models/cloud_sync_config.dart';
 import '../sync/providers/sync_providers.dart';
 
 @immutable
@@ -156,6 +157,16 @@ class AppUpdateInfo {
 
 class AppUpdateService {
   AppUpdateService({required this.dio});
+
+  static const defaultUpdateEndpoint = 'https://update.692718.xyz';
+
+  static String resolveEndpoint(CloudSyncState sync) {
+    final endpoint = sync.normalizedEndpoint;
+    // ponytail: default sync endpoint is still a placeholder; updates have a live host.
+    return endpoint.isEmpty || endpoint == CloudSyncState.defaultWorkerEndpoint
+        ? defaultUpdateEndpoint
+        : endpoint;
+  }
 
   static const MethodChannel _channel = MethodChannel(
     'com.reellog.reellog/app_updater',

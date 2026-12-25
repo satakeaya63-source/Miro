@@ -25,6 +25,10 @@ npx wrangler deploy
 
 部署完成后将生成的 `https://reellog-sync-worker.<your-subdomain>.workers.dev`（或绑定的自定义域名）填入 App「暗房设置 → 云同步」即可。
 
+## 更新通道（不使用 R2）
+
+`npx wrangler deploy --config wrangler.update.toml` 部署到 `https://update.692718.xyz`。这个配置只提供 Android 更新；云同步需要单独启用 R2，并使用上面的 `wrangler.toml` 配置。不要把令牌或签名材料写进仓库。
+
 ## 本地运行自动化测试
 
 ```bash

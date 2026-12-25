@@ -270,22 +270,67 @@ async function handleUpdateLatest(url, env) {
       502
     );
   }
-  if (!upstream.ok) {
+  let manifest = null;
+  let release = null;
+  if (upstream.status === 403) {
+    try {
+      // ponytail: a published manifest bypasses anonymous GitHub API limits;
+      // keep release metadata as the primary path for notes and asset sizes.
+      const latest = await fetch(`https://github.com/${repo}/releases/latest`, {
+        headers: { "User-Agent": "ReelLog-Update-Worker/1.0" },
+        redirect: "manual",
+      });
+      const destination = new URL(latest.headers.get("location") || "", "https://github.com");
+      const prefix = `/${repo}/releases/tag/`;
+      if (destination.origin !== "https://github.com" || !destination.pathname.startsWith(prefix)) {
+        throw new Error("Latest release tag unavailable");
+      }
+      const pinnedTag = decodeURIComponent(destination.pathname.slice(prefix.length));
+      if (!TAG_RE.test(pinnedTag)) throw new Error("Invalid latest release tag");
+      const assetBase = `https://github.com/${repo}/releases/download/${encodeURIComponent(pinnedTag)}/`;
+      const direct = await fetch(`${assetBase}update-manifest.json`, {
+        headers: { "User-Agent": "ReelLog-Update-Worker/1.0" },
+        redirect: "follow",
+      });
+      if (direct.ok) {
+        const candidate = await direct.json();
+        if (candidate?.signing_mode === "release" &&
+            typeof candidate.version === "string" &&
+            Number.isSafeInteger(candidate.build_number) && candidate.build_number > 0) {
+          const names = ["ReelLog-arm64-v8a.apk", "ReelLog-universal.apk"];
+          const assets = (await Promise.all(names.map(async (name) => {
+            try {
+              const probe = await fetch(`${assetBase}${name}`, {
+                method: "HEAD", redirect: "follow",
+              });
+              return probe.ok ? { name, size: Number(probe.headers.get("content-length") || 0) } : null;
+            } catch { return null; }
+          }))).filter(Boolean);
+          if (assets.length) {
+            manifest = candidate;
+            release = { tag_name: pinnedTag, published_at: candidate.published_at, assets };
+          }
+        }
+      }
+    } catch {
+      // Return the original upstream error when the published manifest is unavailable.
+    }
+  }
+  if (!upstream.ok && !release) {
     return jsonResponse(
       { error: `GitHub Releases returned HTTP ${upstream.status}` },
       upstream.status === 404 ? 404 : 502
     );
   }
 
-  const release = await upstream.json();
+  release ||= await upstream.json();
   const tag = String(release?.tag_name || "latest");
   const rawAssets = Array.isArray(release?.assets) ? release.assets : [];
 
-  let manifest = null;
   const manifestAsset = rawAssets.find(
     (a) => a && a.name === "update-manifest.json" && a.browser_download_url
   );
-  if (manifestAsset) {
+  if (!manifest && manifestAsset) {
     try {
       const mResp = await fetch(manifestAsset.browser_download_url, {
         headers: { "User-Agent": "ReelLog-Update-Worker/1.0" },

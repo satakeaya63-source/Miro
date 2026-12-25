@@ -8,6 +8,7 @@ import 'package:reellog/data/db/models/media_meta.dart';
 import 'package:reellog/features/library/services/completed_duration_helper.dart';
 import 'package:reellog/features/library/services/metadata_service.dart';
 import 'package:reellog/features/update/app_update_service.dart';
+import 'package:reellog/features/sync/models/cloud_sync_config.dart';
 
 void main() {
   setUpAll(() {
@@ -170,6 +171,19 @@ void main() {
   });
 
   group('AppUpdateInfo version comparison (Item 11)', () {
+    test('update endpoint defaults to live CF without changing sync endpoint', () {
+      expect(AppUpdateService.resolveEndpoint(const CloudSyncState()),
+          'https://update.692718.xyz');
+      expect(AppUpdateService.resolveEndpoint(
+          const CloudSyncState(workerEndpoint: '')),
+          'https://update.692718.xyz');
+      expect(AppUpdateService.resolveEndpoint(
+          const CloudSyncState(workerEndpoint: 'https://custom.example/')),
+          'https://custom.example');
+      expect(const CloudSyncState().workerEndpoint,
+          CloudSyncState.defaultWorkerEndpoint);
+    });
+
     test('detects newer build number and picks arm64 asset on arm64 device', () {
       const current = AppPackageInfo(
         versionName: '1.0.0',

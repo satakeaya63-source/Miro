@@ -1452,9 +1452,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }) {
     final pkgAsync = ref.watch(appPackageInfoProvider);
     final pkg = pkgAsync.value ?? AppPackageInfo.fallback;
-    final endpoint = syncState.normalizedEndpoint;
-    final isDefaultPlaceholder =
-        endpoint == CloudSyncState.defaultWorkerEndpoint;
+    final endpoint = AppUpdateService.resolveEndpoint(syncState);
 
     return _SettingsBlock(
       key: const Key('settings-app-update-card'),
@@ -1511,16 +1509,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     color: palette.bronze,
                   ),
                 ),
-                if (isDefaultPlaceholder) ...<Widget>[
-                  const SizedBox(height: 4),
-                  Text(
-                    '提示：当前为默认占位域名，请点击下方「设置通道」填入你部署的 Cloudflare Workers 域名。',
-                    style: TextStyle(
-                      fontSize: 10.5,
-                      color: palette.accent,
-                    ),
-                  ),
-                ],
               ],
             ),
           ),
@@ -1590,11 +1578,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }
 
   Future<void> _checkForAppUpdate(CloudSyncState syncState) async {
-    final endpoint = syncState.normalizedEndpoint;
-    if (endpoint.isEmpty) {
-      _showToast('请先配置 Cloudflare Workers 通道地址');
-      return;
-    }
+    final endpoint = AppUpdateService.resolveEndpoint(syncState);
     setState(() => _checkingUpdate = true);
     try {
       final service = ref.read(appUpdateServiceProvider);

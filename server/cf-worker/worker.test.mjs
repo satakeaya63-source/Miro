@@ -161,6 +161,90 @@ test("encrypted media PUT/GET and 500 KB size guard", async () => {
   assert.equal(missingResp.status, 404);
 });
 
+test("published update manifest survives GitHub API HTTP 403", async () => {
+  const originalFetch = globalThis.fetch;
+  let newestTag = "v2.0.0";
+  try {
+    globalThis.fetch = async (input, init) => {
+      const path = String(input);
+      if (path.includes("api.github.com/") && path.endsWith("/releases/latest")) {
+        return new Response("rate limited", { status: 403 });
+      }
+      if (path.endsWith("/releases/latest")) {
+        assert.equal(init.redirect, "manual");
+        return new Response(null, { status: 302, headers: {
+          location: `https://github.com/satakeaya63-source/Miro/releases/tag/${newestTag}`,
+        } });
+      }
+      if (path.endsWith("/releases/download/v2.0.0/update-manifest.json")) {
+        return new Response(JSON.stringify({
+          version: "2.0.0", build_number: 3031,
+          signing_mode: "release", published_at: "2026-12-25T01:00:00Z",
+        }), { status: 200 });
+      }
+      if (path.endsWith("/releases/download/v2.0.0/ReelLog-arm64-v8a.apk")) {
+        if (init.method !== "HEAD") return new Response("apk-v2.0.0", { status: 200 });
+        return new Response(null, { status: 200, headers: { "content-length": "37134469" } });
+      }
+      if (path.endsWith("/releases/download/v2.0.0/ReelLog-universal.apk")) {
+        assert.equal(init.method, "HEAD");
+        return new Response(null, { status: 404 });
+      }
+      throw new Error(`Unexpected fetch ${path}`);
+    };
+    const response = await worker.fetch(
+      new Request("https://update.692718.xyz/api/update/latest"),
+      { GITHUB_REPO: "satakeaya63-source/Miro" }
+    );
+    assert.equal(response.status, 200);
+    const data = await response.json();
+    assert.equal(data.build_number, 3031);
+    assert.equal(data.tag, "v2.0.0");
+    assert.equal(data.signing_mode, "release");
+    assert.equal(data.assets.arm64.size, 37134469);
+    assert.equal(data.assets.arm64.url,
+      "https://update.692718.xyz/api/update/download/ReelLog-arm64-v8a.apk?tag=v2.0.0");
+    assert.equal(data.assets.universal, undefined);
+    newestTag = "v2.0.1";
+    const apk = await worker.fetch(new Request(data.assets.arm64.url),
+      { GITHUB_REPO: "satakeaya63-source/Miro" });
+    assert.equal(apk.status, 200);
+    assert.equal(await apk.text(), "apk-v2.0.0");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("403 fallback rejects unsigned manifests and missing APKs", async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    for (const signingMode of ["debug", "release"]) {
+      globalThis.fetch = async (input) => {
+        const path = String(input);
+        if (path.includes("api.github.com/")) return new Response(null, { status: 403 });
+        if (path.endsWith("/releases/latest")) {
+          return new Response(null, { status: 302, headers: {
+            location: "https://github.com/satakeaya63-source/Miro/releases/tag/v2.0.0",
+          } });
+        }
+        if (path.endsWith("update-manifest.json")) {
+          return new Response(JSON.stringify({
+            version: "1.1.31", build_number: 3031, signing_mode: signingMode,
+          }), { status: 200 });
+        }
+        return new Response(null, { status: 404 });
+      };
+      const response = await worker.fetch(
+        new Request("https://update.692718.xyz/api/update/latest"),
+        { GITHUB_REPO: "satakeaya63-source/Miro" }
+      );
+      assert.equal(response.status, 502);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("VPN-free update channel endpoints work without R2 bucket", async () => {
   const originalFetch = globalThis.fetch;
   try {

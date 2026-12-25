@@ -1,0 +1,8 @@
+name = "reellog-update-worker"
+main = "./src/index.js"
+compatibility_date = "2026-01-01"
+workers_dev = true
+routes = [{ pattern = "update.692718.xyz", custom_domain = true, zone_name = "692718.xyz" }]
+
+[vars]
+GITHUB_REPO = "satakeaya63-source/Miro"
